@@ -157,3 +157,49 @@ def swing_foot_clear_time(env, command_name: str,
     side = cmd[:, 1] >= 0.5
     clear = _swing_clear_time(env, contact, side)
     return alpha * (clear / max(float(target_s), 1e-6)).clamp(0.0, 1.0)
+
+
+def _sustained(env, swing_contact: torch.Tensor) -> torch.Tensor:
+    """Continuous seconds the swing foot has been loading the ground."""
+    key = "_single_leg_contact_time"
+    step_key = "_single_leg_contact_step"
+    if not hasattr(env, key):
+        setattr(env, key, torch.zeros(env.num_envs, device=env.device))
+        setattr(env, step_key, -1)
+    if getattr(env, step_key) != int(env.common_step_counter):
+        prev = getattr(env, key)
+        dt = float(env.step_dt)
+        setattr(env, key, torch.where(swing_contact, prev + dt,
+                                      torch.zeros_like(prev)))
+        setattr(env, step_key, int(env.common_step_counter))
+    return getattr(env, key)
+
+
+def swing_foot_grounded_terminated(env, command_name: str, force_n: float = 0.8,
+                                   alpha_on: float = 0.99,
+                                   min_contact_s: float = 0.06) -> torch.Tensor:
+    """End the episode once the swing foot touches down at full lift.
+
+    2026-12-20: the swing foot was only *rewarded* for staying clear, so the
+    policy traded that reward away for a 4-5 Hz foot-tapping limit cycle that
+    held in sim (10-13 deg tilt, swing load 1.10 N) and toppled to 100 deg on
+    hardware in 0.6 s. The lift blend ``alpha`` ramps over 2 s, so gating on
+    ``alpha >= alpha_on`` leaves the take-off window as grace and makes a
+    genuine one-leg stance the only strategy that survives the hold.
+
+    ``force_n`` sits above the measured 1.10 N tap mean and below a real
+    weight-transfer touch-down; ``min_contact_s`` rejects single-sample noise.
+    """
+    contact = _foot_contact_magnitude(env)          # bool (N, 2)
+    force = _foot_force_norm(env)                   # float (N, 2)
+    term = env.command_manager.get_term(command_name)
+    cmd = env.command_manager.get_command(command_name)
+    alpha = getattr(term, "alpha", cmd[:, 0]).clamp(0.0, 1.0)
+    side = cmd[:, 1] >= 0.5                         # True = right support
+    swing_idx = torch.where(side, torch.zeros_like(side, dtype=torch.long),
+                            torch.ones_like(side, dtype=torch.long))
+    swing_touch = contact.gather(1, swing_idx.unsqueeze(1)).squeeze(1)
+    swing_force = force.gather(1, swing_idx.unsqueeze(1)).squeeze(1)
+    loaded = swing_touch | (swing_force > float(force_n))
+    held = _sustained(env, loaded)
+    return (alpha >= float(alpha_on)) & (held >= float(min_contact_s))

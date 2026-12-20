@@ -8,7 +8,11 @@ swing leg can act as the counterweight a one-leg stance needs.
 
 import math
 
-from mjlab.managers import CurriculumTermCfg, RewardTermCfg
+from mjlab.managers import (
+    CurriculumTermCfg,
+    RewardTermCfg,
+    TerminationTermCfg,
+)
 
 from .microduck_single_leg_env_cfg import make_microduck_single_leg_env_cfg
 from .single_leg_balance_mdp import (
@@ -19,6 +23,7 @@ from .single_leg_balance_mdp import (
     stand_pose_anchor,
     swing_foot_clear_time,
     swing_stomp_penalty,
+    swing_foot_grounded_terminated,
 )
 
 # 24 env steps per training iteration. The old schedule only reached full
@@ -136,6 +141,17 @@ def make_microduck_single_leg_balance_env_cfg(play: bool = False,
     cfg.curriculum.pop("single_leg_clear_target", None)
     cfg.curriculum["single_leg_lift_scale"].params["stages"] = list(
         BALANCE_LIFT_STAGES)
+
+    # 2026-12-20 (B): swing-foot contact is now a hard constraint, not a
+    # reward. Every clearance term above is tradeable, and the 18K policy
+    # traded them all for a foot-tapping limit cycle (sim: 10-13 deg tilt,
+    # swing load 1.10 N; hardware: 100 deg topple in 0.6 s). At full lift the
+    # swing foot must stay off the ground or the episode ends.
+    cfg.terminations["swing_foot_down"] = TerminationTermCfg(
+        func=swing_foot_grounded_terminated,
+        params={"command_name": "twist", "force_n": 0.8, "alpha_on": 0.99,
+                "min_contact_s": 0.06},
+    )
 
     if "fell_over" in cfg.terminations:
         cfg.terminations["fell_over"].params["limit_angle"] = math.radians(45.0)
