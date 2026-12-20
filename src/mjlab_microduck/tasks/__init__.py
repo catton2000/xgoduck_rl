@@ -50,6 +50,7 @@ from .microduck_sitstand_env_cfg import (
     make_microduck_sitstand_env_cfg,
     MicroduckSitStandRlCfg,
 )
+from .microduck_single_leg_env_cfg import make_microduck_single_leg_env_cfg
 from .microduck_velocity_rollers_env_cfg import (
     make_microduck_velocity_rollers_env_cfg,
     MicroduckRollersRlCfg,
@@ -282,9 +283,12 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
 
 # XgoDuck velocity: walk recipe with the XgoDuck XML and spawn height.
 from copy import deepcopy
+import numpy as np
 from dataclasses import replace
 
 import math
+
+import mujoco
 
 from mjlab_microduck.robot.xgoduck_constants import (
     XGODUCK_GETUP_COLLISION,
@@ -294,6 +298,7 @@ from mjlab_microduck.robot.xgoduck_constants import (
     XGODUCK_SITSTAND_ROBOT_CFG,
     XGODUCK_WALK_ROBOT_CFG,
     XGODUCK_WALK_STAND_Z,
+    get_sitstand_spec,
 )
 from . import mdp as microduck_mdp
 from .microduck_standup_env_cfg import STAND_Z as _MICRODUCK_STANDUP_STAND_Z
@@ -479,6 +484,17 @@ XgoduckSitStandRlCfg = replace(
     experiment_name="xgoduck_sitstand",
     run_name="xgoduck",
     upload_model=False,
+)
+XgoduckSingleLegRlCfg = replace(
+    MicroduckSitStandRlCfg,
+    logger="tensorboard",
+    experiment_name="xgoduck_single_leg",
+    run_name="xgoduck",
+    upload_model=False,
+)
+XgoduckSingleLegHeadTermRlCfg = replace(
+    XgoduckSingleLegRlCfg,
+    run_name="xgoduck_headterm",
 )
 
 
@@ -698,6 +714,60 @@ def _xgoduck_sitstand_cfg(**kwargs):
     return configure_xgoduck_physics(cfg)
 
 
+def _single_leg_padded_spec():
+    """Stock sitstand spec: the original foot already IS the padded foot.
+
+    The ankle mesh's sole is one planar face, sloped ~5 deg in the mesh frame;
+    at the home standing pose it lies flat on the floor (0.4 deg, ~1775 mm^2
+    of downward area), i.e. the mesh already includes the real TPU pad. The
+    earlier "line contact" reading came from taking the lowest vertices in the
+    MESH frame, which is the slope's edge, not the world contact face.
+    """
+    return get_sitstand_spec()
+
+
+def _xgoduck_single_leg_cfg(env_factory=None, **kwargs):
+    from . import single_leg_mdp
+
+    cfg = (env_factory or make_microduck_single_leg_env_cfg)(**kwargs)
+    # Match the runtime's per-50-Hz action low-pass (leg alpha 0.35); without
+    # it the learned foot orientation did not transfer to the runtime plant.
+    joint = cfg.actions["joint_pos"]
+    cfg.actions["joint_pos"] = single_leg_mdp.LowPassJointPositionActionCfg(
+        entity_name=joint.entity_name,
+        actuator_names=joint.actuator_names,
+        scale=joint.scale,
+        offset=joint.offset,
+        preserve_order=joint.preserve_order,
+        use_default_offset=joint.use_default_offset,
+        clip=joint.clip,
+        la=0.35,
+    )
+    cfg.scene.entities = {"robot": deepcopy(XGODUCK_SITSTAND_ROBOT_CFG)}
+    cfg.scene.entities["robot"].spec_fn = _single_leg_padded_spec
+    cfg.scene.entities["robot"].collisions = (deepcopy(XGODUCK_GETUP_COLLISION),)
+    # Offset from default_root_state (z = XGODUCK_STAND_Z), not an absolute z.
+    cfg.events["reset_base"].params["pose_range"]["z"] = (-0.005, 0.005)
+    if "randomize_head_com" in cfg.events:
+        cfg.events["randomize_head_com"].params["asset_cfg"].body_names = (
+            "neck", "neck_pitch", "yaw_roll_motion", "jaw_soft",
+        )
+    reset = cfg.events["reset_robot_joints"]
+    passive_reset = deepcopy(reset)
+    reset.params["asset_cfg"] = SceneEntityCfg(
+        "robot", joint_names=(r"^(?!passive_).*",),
+    )
+    passive_reset.params.update(
+        asset_cfg=SceneEntityCfg("robot", joint_names=(r"^passive_.*_backlash$",)),
+        position_range=(0.0, 0.0), velocity_range=(0.0, 0.0),
+    )
+    cfg.events["reset_backlash_joints"] = passive_reset
+    if kwargs.get("play", False):
+        cfg.events.pop("push_robot", None)
+        cfg.curriculum.pop("push_magnitude", None)
+    return configure_xgoduck_physics(cfg)
+
+
 register_mjlab_task(
     task_id="Mjlab-StandUp-Flat-XgoDuck",
     env_cfg=_xgoduck_standup_cfg(),
@@ -738,6 +808,44 @@ register_mjlab_task(
     env_cfg=_xgoduck_sitstand_cfg(rough=True),
     play_env_cfg=_xgoduck_sitstand_cfg(play=True, rough=True),
     rl_cfg=XgoduckSitStandRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+register_mjlab_task(
+    task_id="Mjlab-SingleLeg-Flat-XgoDuck",
+    env_cfg=_xgoduck_single_leg_cfg(),
+    play_env_cfg=_xgoduck_single_leg_cfg(play=True),
+    rl_cfg=XgoduckSingleLegRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+# 2026-12-18 A/B arm: same rewards as the task above (tilt 10/25/-3), but a
+# head/neck/trunk ground contact terminates the episode instead of only
+# costing 2.0 * dt.
+register_mjlab_task(
+    task_id="Mjlab-SingleLeg-HeadTerm-Flat-XgoDuck",
+    env_cfg=_xgoduck_single_leg_cfg(head_term=True),
+    play_env_cfg=_xgoduck_single_leg_cfg(play=True, head_term=True),
+    rl_cfg=XgoduckSingleLegHeadTermRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+
+XgoduckSingleLegBalanceRlCfg = replace(
+    XgoduckSingleLegRlCfg, experiment_name="xgoduck_single_leg_balance")
+
+
+def _xgoduck_single_leg_balance_cfg(**kwargs):
+    from .microduck_single_leg_balance_env_cfg import (
+        make_microduck_single_leg_balance_env_cfg,
+    )
+    return _xgoduck_single_leg_cfg(
+        env_factory=make_microduck_single_leg_balance_env_cfg, **kwargs)
+
+
+register_mjlab_task(
+    task_id="Mjlab-SingleLeg-Balance-Flat-XgoDuck",
+    env_cfg=_xgoduck_single_leg_balance_cfg(),
+    play_env_cfg=_xgoduck_single_leg_balance_cfg(play=True),
+    rl_cfg=XgoduckSingleLegBalanceRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 
