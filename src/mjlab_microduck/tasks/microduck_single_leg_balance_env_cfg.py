@@ -24,6 +24,7 @@ from .single_leg_balance_mdp import (
     swing_foot_clear_time,
     swing_stomp_penalty,
     swing_foot_grounded_terminated,
+    set_swing_term_armed,
 )
 
 # 24 env steps per training iteration. The old schedule only reached full
@@ -138,6 +139,16 @@ def make_microduck_single_leg_balance_env_cfg(play: bool = False,
     cfg.rewards["tilt"].params["deadband_deg"] = 16.0
     cfg.rewards["tilt"].params["full_scale_deg"] = 22.0
 
+    # Plan 1: hold the hard swing-foot constraint until 8000 iterations, so
+    # the policy first learns the stance the 18K baseline learned, then loses
+    # its permission to tap the foot down.
+    cfg.curriculum["single_leg_swing_term"] = CurriculumTermCfg(
+        func=set_swing_term_armed,
+        params={"stages": [
+            {"step": 0, "value": 0.0},
+            {"step": 8000 * 24, "value": 1.0},
+        ]},
+    )
     cfg.curriculum.pop("single_leg_clear_target", None)
     cfg.curriculum["single_leg_lift_scale"].params["stages"] = list(
         BALANCE_LIFT_STAGES)

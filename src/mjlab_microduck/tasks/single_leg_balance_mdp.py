@@ -190,6 +190,12 @@ def swing_foot_grounded_terminated(env, command_name: str, force_n: float = 0.8,
     ``force_n`` sits above the measured 1.10 N tap mean and below a real
     weight-transfer touch-down; ``min_contact_s`` rejects single-sample noise.
     """
+    # Plan 1: this constraint is only switched on after the policy can already
+    # stand. With it armed from step 0 the 2026-12-20 run never learned a
+    # stance at all: every episode ended by collapsing the trunk (final mix
+    # trunk_too_low 1.0000) and swing_foot_down fired zero times in 18K.
+    if not getattr(env, "_single_leg_swing_term_armed", False):
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     contact = _foot_contact_magnitude(env)          # bool (N, 2)
     force = _foot_force_norm(env)                   # float (N, 2)
     term = env.command_manager.get_term(command_name)
@@ -203,3 +209,17 @@ def swing_foot_grounded_terminated(env, command_name: str, force_n: float = 0.8,
     loaded = swing_touch | (swing_force > float(force_n))
     held = _sustained(env, loaded)
     return (alpha >= float(alpha_on)) & (held >= float(min_contact_s))
+
+
+def set_swing_term_armed(env, env_ids, stages) -> dict:
+    """Arm the swing-foot-contact termination once the stance is learnable.
+
+    The 2026-12-20 run armed it from step 0 and the policy never learned to
+    stand: it collapsed the trunk to escape the constraint (trunk_too_low
+    1.0000, swing_foot_down never fired). The lift blend already has its own
+    curriculum; this one delays the *hard* constraint until the duck can hold
+    a stance at all, so the order is "learn to stand, then lose the tap".
+    """
+    armed = stage_value(stages, int(getattr(env, "common_step_counter", 0))) >= 0.5
+    env._single_leg_swing_term_armed = armed
+    return {"single_leg_swing_term_armed": int(armed)}
