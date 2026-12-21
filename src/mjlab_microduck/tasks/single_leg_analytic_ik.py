@@ -16,11 +16,22 @@ exists.
 
 Interface
 ---------
-``solve_leg(leg, root_xyz, target_xyz, q14, pitch_ref) -> (q14, residual_m)``
+``solve_leg(leg, root_xyz, target_xyz, q14, pitch_ref, chain=None) -> (q14, residual_m)``
     ``leg`` is ``"L"`` or ``"R"``; ``root_xyz``/``target_xyz`` are the
     ``trunk_base`` position and the foot target in the same world frame and in
     metres, matching ``LegIK``; ``q14`` is the 14-actuator vector in runtime
-    (``LegIK``) order.
+    (``LegIK``) order. Pass ``chain=`` (built with
+    :func:`leg_chain_from_data`) to solve with no MuJoCo/MJCF access at all;
+    the default path reads the MJCF once and caches the chain.
+
+``LegChain.to_data()`` / ``leg_chain_from_data(data)``
+    Plain-JSON round-trip of the geometry constants (body offsets, joint axes,
+    anchors, limits, foot geom frame). Serialize once on a workstation and ship
+    the dict to a machine without MuJoCo (e.g. the Arduino UNO Q runtime).
+
+Portability: this module's import-time dependencies are only the standard
+library and NumPy. ``mujoco`` is imported lazily inside :func:`_read_model`
+and is never touched by the ``chain=`` / serialized-data path.
 """
 
 from __future__ import annotations
@@ -115,6 +126,29 @@ class LegChain:
             raise ValueError(f"solved joints for {leg} are not contiguous: {self.solved_q14}")
         self.yaw_q14 = self.links[0].q14_index
 
+    # -- serialization ------------------------------------------------------
+
+    def to_data(self) -> dict:
+        """Return the geometry as a plain-JSON dict for :func:`leg_chain_from_data`."""
+        return {
+            "leg": self.leg,
+            "links": [
+                {
+                    "name": link.name,
+                    "pos": [float(v) for v in link.pos],
+                    "quat_mat": [[float(v) for v in row] for row in link.quat_mat],
+                    "axis": [float(v) for v in link.axis],
+                    "anchor": [float(v) for v in link.anchor],
+                    "q14_index": int(link.q14_index),
+                    "lo": float(link.lo),
+                    "hi": float(link.hi),
+                }
+                for link in self.links
+            ],
+            "foot_pos": [float(v) for v in self.foot_pos],
+            "foot_quat_mat": [[float(v) for v in row] for row in self.foot_quat_mat],
+        }
+
     # -- kinematics ---------------------------------------------------------
 
     def forward(self, root_xyz, q14):
@@ -145,6 +179,9 @@ class LegChain:
         idx = list(self.solved_q14)
         lo = np.array([link.lo for link in self.solved_links], dtype=float)
         hi = np.array([link.hi for link in self.solved_links], dtype=float)
+        # Clamp the seed before it contributes to the first residual: an
+        # out-of-limit seed must not bias the best-solution bookkeeping.
+        q[idx] = np.clip(q[idx], lo, hi)
         tgt = np.asarray(target_xyz, dtype=float).reshape(3)
         pref = float(pitch_ref)
 
@@ -275,8 +312,39 @@ def _entries(xml_path=DEFAULT_XML_PATH):
 
 
 def leg_chain(leg: str, xml_path=DEFAULT_XML_PATH) -> LegChain:
-    """Return the cached :class:`LegChain` for ``"L"`` or ``"R"``."""
+    """Return the cached :class:`LegChain` for ``"L"`` or ``"R"``.
+
+    This path compiles the MJCF with MuJoCo. Use :func:`leg_chain_from_data`
+    with a dict produced by :meth:`LegChain.to_data` where MuJoCo is absent.
+    """
     return _entries(xml_path)[2][leg]
+
+
+def leg_chain_from_data(data: dict) -> LegChain:
+    """Rebuild a :class:`LegChain` from :meth:`LegChain.to_data` output.
+
+    The dict is plain JSON (no NumPy arrays, no MuJoCo), so it can be stored
+    next to the runtime and loaded on a board with neither library installed.
+    """
+    links = [
+        _Link(
+            name=str(entry["name"]),
+            pos=np.asarray(entry["pos"], dtype=float).reshape(3),
+            quat_mat=np.asarray(entry["quat_mat"], dtype=float).reshape(3, 3),
+            axis=np.asarray(entry["axis"], dtype=float).reshape(3),
+            anchor=np.asarray(entry["anchor"], dtype=float).reshape(3),
+            q14_index=int(entry["q14_index"]),
+            lo=float(entry["lo"]),
+            hi=float(entry["hi"]),
+        )
+        for entry in data["links"]
+    ]
+    return LegChain(
+        str(data["leg"]),
+        links,
+        foot_pos=data["foot_pos"],
+        foot_quat_mat=data["foot_quat_mat"],
+    )
 
 
 def stand_root(xml_path=DEFAULT_XML_PATH) -> list[float]:
@@ -301,14 +369,22 @@ def foot_pitch_reference(leg: str, q14=None, root_xyz=None,
 
 
 def solve_leg(leg: str, root_xyz, target_xyz, q14, pitch_ref,
-              seed=None, rounds: int = ROUNDS, iters: int = ITERS):
+              seed=None, rounds: int = ROUNDS, iters: int = ITERS,
+              chain: LegChain | None = None):
     """Solve one leg's four joints; mirrors ``LegIK.solve``.
 
     Returns ``(q14, residual_m)`` where ``q14`` is a list of 14 floats with
     only this leg's joints changed and ``residual_m`` is the norm of the
     position residual plus the weighted sole-pitch term, in metres.
+
+    ``chain`` may be a chain built with :func:`leg_chain_from_data`; passing it
+    avoids any MuJoCo/MJCF access. Without it the default MJCF chain is used.
     """
-    chain = leg_chain(leg)
+    if chain is None:
+        chain = leg_chain(leg)
+    elif chain.leg != leg:
+        raise ValueError(
+            f"chain is for leg {chain.leg!r}, but leg={leg!r} was requested")
     solved, residual = chain.solve(root_xyz, target_xyz, q14, pitch_ref,
                                    seed=seed, rounds=rounds, iters=iters)
     return [float(v) for v in solved], residual
