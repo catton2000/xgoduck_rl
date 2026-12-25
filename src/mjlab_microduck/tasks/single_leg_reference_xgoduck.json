@@ -1,0 +1,57 @@
+{
+ "stand_z": 0.139158,
+ "lift_mm": 10.0,
+ "source": "xgoduck natural-swing-envelope static solve, 2026-12-25: static_margin_training.py --xml robot/xgoduck/scene.xml --side both --restarts 24; right margin 5.475 mm, left 5.585 mm; root z 151.07/152.46 mm, roll +-28.55 deg, pitch +2.47 deg; support hip yaw +-25.78 deg at the hard limit; swing legs below the root. Record: xgoduck-sim/out/xgoduck_swing_envelope_fixed.json; summary .superpowers/sdd/2026-12-25-natural-swing-envelope/result.md",
+ "why": "The old 0.9-soft pose (swing thigh 81 deg, support hip yaw +-10.69) is superseded by the natural-envelope pose validated as the real hardware's static target. The microduck reference does not fit xgoduck (its support hip yaw 22.25 deg exceeds the xgoduck range 12.605 deg).",
+ "stand": {
+  "joint_overrides": {},
+  "trunk_shift_mm": 0.0,
+  "trunk_z": 0.139158
+ },
+ "right": {
+  "joint_overrides": {
+   "0": 0.17453292519943295,
+   "1": -0.17453292519943295,
+   "2": -0.5235987755982988,
+   "3": 1.0393233257722312,
+   "4": 0.026913965349963716,
+   "5": -0.7192570765779028,
+   "6": 0.006466469684714451,
+   "7": -1.2694969782534125,
+   "8": -0.43633231299859127,
+   "9": -0.45,
+   "10": -0.3839724354387525,
+   "11": 0.6520525206499301,
+   "12": 0.5240956593310827,
+   "13": -0.298293603680264
+  },
+  "root_roll_deg": 28.544205322356696,
+  "root_pitch_deg": 2.4686160138169146,
+  "trunk_x_mm": 0.0,
+  "trunk_shift_mm": 0.0,
+  "trunk_z": 0.1510682835140785
+ },
+ "left": {
+  "joint_overrides": {
+   "0": 0.45,
+   "1": 0.3839724354387525,
+   "2": -0.6949253526642917,
+   "3": -0.6738086991292364,
+   "4": 0.19150564125955413,
+   "5": -0.7020798412272548,
+   "6": 0.03212872916886718,
+   "7": 1.7697335535838337,
+   "8": -0.41950956292296493,
+   "9": -0.17452607556913255,
+   "10": 0.17453292519943295,
+   "11": 0.5235987755982988,
+   "12": -1.037093923370521,
+   "13": -0.0632636079362897
+  },
+  "root_roll_deg": -28.545312006371752,
+  "root_pitch_deg": 2.466189723947813,
+  "trunk_x_mm": 0.0,
+  "trunk_shift_mm": 0.0,
+  "trunk_z": 0.15246315372025765
+ }
+}

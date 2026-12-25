@@ -1,8 +1,94 @@
 """Pure helpers for the single-leg stand task (no torch / env dependency)."""
 import json
+import math
 from pathlib import Path
 
-DEFAULT_KEYFRAMES_PATH = Path(__file__).with_name('single_leg_keyframes.json')
+LEG_LEFT = (0, 1, 2, 3, 4)
+LEG_RIGHT = (9, 10, 11, 12, 13)
+NECK_PITCH, HEAD_PITCH, HEAD_YAW, HEAD_ROLL = 5, 6, 7, 8
+
+
+def _int_overrides(entry: dict) -> dict:
+    return {int(k): float(v)
+            for k, v in (entry.get("joint_overrides") or {}).items()}
+
+
+def mirror_reference(right: dict) -> dict:
+    """Full mirror of a right-support reference entry (policy joint order).
+
+    Legs swap and negate; neck/head pitch are copied, head yaw/roll negated;
+    the root roll and lateral shift are mirrored. Used to build the JSON left
+    pose from the measured right pose, and independently checked by tests.
+    """
+    source = _int_overrides(right)
+    mirrored = {}
+    for i in LEG_LEFT:
+        mirrored[i] = -source.get(9 + i, 0.0)
+    for i in LEG_RIGHT:
+        mirrored[i] = -source.get(i - 9, 0.0)
+    mirrored[NECK_PITCH] = source.get(NECK_PITCH, 0.0)
+    mirrored[HEAD_PITCH] = source.get(HEAD_PITCH, 0.0)
+    mirrored[HEAD_YAW] = -source.get(HEAD_YAW, 0.0)
+    mirrored[HEAD_ROLL] = -source.get(HEAD_ROLL, 0.0)
+    out = dict(right)
+    out["joint_overrides"] = {str(k): mirrored[k] for k in sorted(mirrored)}
+    out["root_roll_deg"] = -float(right.get("root_roll_deg", 21.8))
+    out["trunk_shift_mm"] = -float(right.get("trunk_shift_mm", 0.0))
+    # Pitch and the fore-aft x are NOT mirrored.
+    out["root_pitch_deg"] = float(right.get("root_pitch_deg", -3.0))
+    out["trunk_x_mm"] = float(right.get("trunk_x_mm", 0.0))
+    if "trunk_z" in right:
+        out["trunk_z"] = float(right["trunk_z"])
+    return out
+
+
+def reference_root(keyframes: dict, right_support: bool) -> dict:
+    """The per-side reference pose + root state selected by the command side."""
+    side = "right" if right_support else "left"
+    entry = keyframes[side]
+    # Legacy fallbacks for reference files written before the root measurement
+    # carried roll/pitch; the current JSON always stores both.
+    default_roll = 21.8 if right_support else -21.8
+    return {
+        "side": side,
+        "roll_deg": float(entry.get("root_roll_deg", default_roll)),
+        "pitch_deg": float(entry.get("root_pitch_deg", -3.0)),
+        "trunk_x_mm": float(entry.get("trunk_x_mm", 0.0)),
+        "trunk_shift_mm": float(entry.get("trunk_shift_mm", 0.0)),
+        "trunk_z": float(entry["trunk_z"]),
+        "joint_overrides": _int_overrides(entry),
+    }
+
+
+def reset_root_offsets(keyframes: dict, right_support: bool) -> dict:
+    """Per-side reset root offsets (metres/degrees), CPU-testable."""
+    root = reference_root(keyframes, right_support)
+    return {
+        "x_m": root["trunk_x_mm"] / 1000.0,
+        "y_m": root["trunk_shift_mm"] / 1000.0,
+        "z_m": root["trunk_z"],
+        "roll_deg": root["roll_deg"],
+        "pitch_deg": root["pitch_deg"],
+    }
+
+
+def quat_from_euler(roll_deg: float, pitch_deg: float = 0.0,
+                    yaw_deg: float = 0.0) -> tuple:
+    """(w, x, y, z) quaternion for a roll/pitch/yaw (degrees), ZYX order."""
+    r = math.radians(float(roll_deg)) * 0.5
+    p = math.radians(float(pitch_deg)) * 0.5
+    y = math.radians(float(yaw_deg)) * 0.5
+    cr, sr = math.cos(r), math.sin(r)
+    cp, sp = math.cos(p), math.sin(p)
+    cy, sy = math.cos(y), math.sin(y)
+    return (
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    )
+
+DEFAULT_KEYFRAMES_PATH = Path(__file__).resolve().parent / "single_leg_reference.json"
 
 
 def load_keyframes(path=DEFAULT_KEYFRAMES_PATH) -> dict:

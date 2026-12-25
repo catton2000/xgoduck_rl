@@ -139,6 +139,15 @@ class SingleLegCommand(UniformVelocityCommand):
         self._env_ref = env
         self._alpha = torch.zeros(self.num_envs, device=self.device)
         self._lift_scale = torch.ones(self.num_envs, device=self.device)
+        # Side chosen by the just-run reference reset; consumed by the command
+        # resample that mjlab performs after the reset events.
+        self._reset_side = torch.full(
+            (self.num_envs,), -1.0, device=self.device)
+        # Reference-reset envs are teleported INTO the lifted pose, so their
+        # alpha must be 1 at reset (the knee-based estimate reads near zero
+        # because the measured swing knee is almost straight).
+        self._alpha_reset = torch.zeros(
+            self.num_envs, dtype=torch.bool, device=self.device)
 
     @property
     def command(self) -> torch.Tensor:
@@ -162,6 +171,15 @@ class SingleLegCommand(UniformVelocityCommand):
         # Keep the support side while a hold is in progress.
         hold = (prev[:, 0] >= 0.5) & (lift >= 0.5)
         side = torch.where(hold, prev[:, 1], side)
+        # A reference reset already posed the env; adopt its side and start a
+        # lift so the command matches the stance. Consume the marker.
+        fresh = self._reset_side[env_ids] >= 0.0
+        if bool(fresh.any()):
+            side = torch.where(fresh, self._reset_side[env_ids], side)
+            lift = torch.where(fresh, torch.ones_like(lift), lift)
+            self._reset_side[env_ids] = torch.where(
+                fresh, torch.full_like(self._reset_side[env_ids], -1.0),
+                self._reset_side[env_ids])
         self.vel_command_b[env_ids] = 0.0
         self.vel_command_b[env_ids, 0] = lift
         self.vel_command_b[env_ids, 1] = side
@@ -182,7 +200,14 @@ class SingleLegCommand(UniformVelocityCommand):
         super().compute(dt)
         fresh = self._env_ref.episode_length_buf <= 1
         if fresh.any():
-            self._alpha = torch.where(fresh, self._alpha_from_knee(), self._alpha)
+            alpha_knee = self._alpha_from_knee()
+            use_reset = fresh & getattr(
+                self, "_alpha_reset", torch.zeros_like(fresh))
+            if bool(use_reset.any()):
+                alpha_knee = torch.where(
+                    use_reset, torch.ones_like(alpha_knee), alpha_knee)
+                self._alpha_reset[use_reset] = False
+            self._alpha = torch.where(fresh, alpha_knee, self._alpha)
         step = dt / max(self._ramp_s, 1e-6)
         delta = self.vel_command_b[:, 0] - self._alpha
         self._alpha += torch.clamp(delta, -step, step)
@@ -297,6 +322,33 @@ def single_leg_composite(
     quat = env.scene["robot"].data.root_link_quat_w
     cos_tilt = 1.0 - 2.0 * (quat[:, 1] ** 2 + quat[:, 2] ** 2)
     return height * pose * cos_tilt.clamp(min=0.0, max=1.0)
+
+
+def single_leg_height_deficit(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    stand_z: float,
+    left_z: float,
+    right_z: float,
+    deadband_m: float = 0.005,
+) -> torch.Tensor:
+    """Linear height deficit below the commanded hold height, in metres.
+
+    The Gaussian height reward (std 20 mm), the stillness band (30 mm) and the
+    hold bonus (15 mm) are all local: once the trunk sinks to 70-95 mm they pay
+    ~0 and give no gradient back toward 137 mm. This term is linear in the
+    deficit and zero at/above the target, so a sunk policy is still pushed up.
+    Uses the same target convention as ``single_leg_height_gaussian`` /
+    ``single_leg_stillness`` (``alpha`` already includes the lift-scale
+    curriculum). ``_trunk_z`` maps NaN to 0, so a non-finite height produces
+    the maximum deficit (penalised), never a free zero.
+    """
+    alpha, _, side, _ = _targets(env, command_name, {}, {})
+    single_z = torch.where(side, torch.full_like(alpha, float(right_z)),
+                           torch.full_like(alpha, float(left_z)))
+    target_z = float(stand_z) + alpha * (single_z - float(stand_z))
+    z = _trunk_z(env, env.scene["robot"])
+    return torch.clamp(target_z - z - float(deadband_m), min=0.0)
 
 
 def single_leg_stillness(
@@ -426,6 +478,72 @@ def _foot_force_norm(
     return force.norm(dim=-1)
 
 
+
+def single_leg_swing_contact_hold(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    force_max_n: float = 0.5,
+    hold_s: float = 0.10,
+    arm_clear_s: float = 0.05,
+) -> torch.Tensor:
+    """Terminate a hold whose swing foot keeps touching the ground.
+
+    The 2026-12-23 microduck run collapsed into a grazing stance. The soft
+    contact penalty could not stop it, so grazing must be non-survivable. The
+    term is ARMED only after the swing foot has been clear for ``arm_clear_s``
+    while the lift command is active: a stand reset (both feet loaded) and the
+    lift transient must not terminate before the foot ever left the ground.
+    Once armed, a contact above ``force_max_n`` for ``hold_s`` ends the episode.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    lift = cmd[..., 0]
+    side = cmd[..., 1]
+    force = _foot_force_norm(env)
+    swing = torch.where(side >= 0.5, force[..., 0], force[..., 1])
+    step_dt = float(env.step_dt)
+    arm_frames = max(1, int(math.ceil(float(arm_clear_s) / step_dt)))
+    hold_frames = max(1, int(math.ceil(float(hold_s) / step_dt)))
+
+    def _state(name, dtype):
+        state = getattr(env, name, None)
+        if state is None or state.shape != swing.shape or state.device != swing.device:
+            state = torch.zeros(swing.shape, dtype=dtype, device=swing.device)
+            setattr(env, name, state)
+        return state
+
+    armed = _state("_single_leg_swing_armed", torch.bool)
+    clear_count = _state("_single_leg_swing_clear", torch.long)
+    hold_count = _state("_single_leg_swing_frames", torch.long)
+    lifting = lift > 0.05
+    clear = swing <= float(force_max_n)
+    hold = swing > float(force_max_n)
+    clear_count = torch.where(lifting & clear, clear_count + 1,
+                              torch.zeros_like(clear_count))
+    armed = armed | (clear_count >= arm_frames)
+    armed = torch.where(lifting, armed, torch.zeros_like(armed))
+    hold_count = torch.where(armed & hold, hold_count + 1,
+                             torch.zeros_like(hold_count))
+    env._single_leg_swing_armed = armed
+    env._single_leg_swing_clear = clear_count
+    env._single_leg_swing_frames = hold_count
+    return armed & (hold_count >= hold_frames)
+
+
+def reset_single_leg_swing_state(env: ManagerBasedRlEnv, env_ids) -> None:
+    """Clear the swing-contact arming/counters when episodes reset."""
+    if env_ids is None or isinstance(env_ids, slice):
+        for name in ("_single_leg_swing_armed", "_single_leg_swing_clear",
+                     "_single_leg_swing_frames"):
+            state = getattr(env, name, None)
+            if state is not None:
+                state[:] = 0
+        return
+    for name in ("_single_leg_swing_armed", "_single_leg_swing_clear",
+                 "_single_leg_swing_frames"):
+        state = getattr(env, name, None)
+        if state is not None:
+            state[env_ids] = 0
+
 def _foot_contact_magnitude(
     env: ManagerBasedRlEnv,
     sensor_name: str = "feet_ground_contact",
@@ -534,6 +652,8 @@ def swing_foot_clear(
     env: ManagerBasedRlEnv,
     command_name: str,
     site_lift_m: float = 0.02,
+    upright_deg: float = 20.0,
+    fallen_deg: float = 50.0,
 ) -> torch.Tensor:
     """Sustained contact-free lift reward, with a duration curriculum.
 
@@ -559,7 +679,8 @@ def swing_foot_clear(
     clear_time = _swing_clear_time(env, contact, side)
     target = float(getattr(env, "_single_leg_clear_target", 1.0))
     clear_frac = (clear_time / max(target, 1e-6)).clamp(0.0, 1.0)
-    stance = _stance_gate(env, command_name)
+    stance = _stance_gate(env, command_name, upright_deg=upright_deg,
+                          fallen_deg=fallen_deg)
     return alpha * stance * clear_frac * (0.5 + 0.5 * progress)
 
 
@@ -567,6 +688,8 @@ def com_over_support(
     env: ManagerBasedRlEnv,
     command_name: str,
     std_m: float = 0.035,
+    upright_deg: float = 20.0,
+    fallen_deg: float = 50.0,
 ) -> torch.Tensor:
     """Reward the CoM projection over the support foot while lifting.
 
@@ -588,7 +711,8 @@ def com_over_support(
     gather_idx = support_idx.view(-1, 1, 1).expand(-1, 1, 2)
     foot_xy = site_xy.gather(1, gather_idx).squeeze(1)
     dist2 = ((com_xy - foot_xy) ** 2).sum(dim=-1)
-    stance = _stance_gate(env, command_name)
+    stance = _stance_gate(env, command_name, upright_deg=upright_deg,
+                          fallen_deg=fallen_deg)
     return alpha * stance * torch.exp(-dist2 / (std_m ** 2))
 
 
@@ -596,6 +720,8 @@ def swing_force_relief(
     env: ManagerBasedRlEnv,
     command_name: str,
     max_force_n: float = 4.0,
+    upright_deg: float = 20.0,
+    fallen_deg: float = 50.0,
 ) -> torch.Tensor:
     """Continuous unloading shaping: 0 at ``max_force_n``, 1 at zero load."""
     force = _foot_force_norm(env)
@@ -606,7 +732,8 @@ def swing_force_relief(
     swing_idx = torch.where(side, torch.zeros_like(side, dtype=torch.long),
                             torch.ones_like(side, dtype=torch.long))
     f = force.gather(1, swing_idx.unsqueeze(1)).squeeze(1)
-    stance = _stance_gate(env, command_name)
+    stance = _stance_gate(env, command_name, upright_deg=upright_deg,
+                          fallen_deg=fallen_deg)
     return alpha * stance * (1.0 - f / max(max_force_n, 1e-6)).clamp(0.0, 1.0)
 
 
@@ -614,6 +741,8 @@ def support_foot_still(
     env: ManagerBasedRlEnv,
     command_name: str,
     std_mps: float = 0.02,
+    upright_deg: float = 20.0,
+    fallen_deg: float = 50.0,
 ) -> torch.Tensor:
     """Reward a planted support foot (horizontal ankle-body speed near zero)."""
     asset = env.scene["robot"]
@@ -628,7 +757,8 @@ def support_foot_still(
                       torch.zeros_like(side, dtype=torch.long))
     gather_idx = idx.view(-1, 1, 1).expand(-1, 1, 2)
     speed = vel.gather(1, gather_idx).squeeze(1).norm(dim=-1)
-    stance = _stance_gate(env, command_name)
+    stance = _stance_gate(env, command_name, upright_deg=upright_deg,
+                          fallen_deg=fallen_deg)
     return torch.exp(-(speed / std_mps) ** 2) * alpha * stance
 
 
@@ -693,3 +823,493 @@ def set_clear_target(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
             target = float(stage["scale"])
     setattr(env, "_single_leg_clear_target", target)
     return {"clear_target_s": target}
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-22: three fixes for "the policy lifts but never holds".
+# ---------------------------------------------------------------------------
+
+POLICY_JOINT_NAMES = (
+    "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+    "neck_pitch", "head_pitch", "head_yaw", "head_roll",
+    "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
+)
+
+
+_HOLD_Z_TARGETS: dict[str, tuple[float, float]] = {}
+
+
+def _hold_z_targets(reference_path=None):
+    """Keyframe hold heights (left-support, right-support), cached per path."""
+    from mjlab_microduck.tasks.single_leg_helpers import (
+        DEFAULT_KEYFRAMES_PATH, load_keyframes)
+    key = str(reference_path or DEFAULT_KEYFRAMES_PATH)
+    if key not in _HOLD_Z_TARGETS:
+        kf = load_keyframes(key)
+        _HOLD_Z_TARGETS[key] = (float(kf["left"]["trunk_z"]), float(kf["right"]["trunk_z"]))
+    return _HOLD_Z_TARGETS[key]
+
+
+def single_leg_hold_bonus(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    min_tilt_deg: float = 10.0,
+    max_tilt_deg: float = 28.0,
+    z_tol: float = 0.015,
+    force_max_n: float = 0.5,
+    reference_path=None,
+) -> torch.Tensor:
+    """Pay for actually HOLDING the one-leg stance.
+
+    Every other term either pays for the lift (clearance, force relief) or punishes
+    motion (tilt, action rate). Nothing paid for the hold itself, so "lift, lean and
+    fall" scored about the same as "lift and hold" and the delayed policies learned
+    the former. This term is 1.0 only while: the lift command is active, the swing
+    foot carries < force_max_n, the body leans inside the working band, and the trunk
+    sits within z_tol of the keyframe hold height.
+    """
+    asset = env.scene["robot"]
+    cmd = env.command_manager.get_command(command_name)
+    active = cmd[:, 0] > 0.5
+    side = cmd[:, 1] >= 0.5
+    # NOTE: the lean is a MEANS, not the goal. An earlier version required 10 deg <
+    # tilt < 28 deg, copied from the trained pose, but the assistive force keeps the
+    # trunk near upright, so the bonus never paid. Only cap the tilt to exclude falls.
+
+    force = _foot_force_norm(env)
+    swing_f = torch.where(side, force[:, 0], force[:, 1])
+    q = asset.data.root_link_quat_w
+    tilt = torch.rad2deg(torch.acos(torch.clamp(
+        1.0 - 2.0 * (q[:, 1] ** 2 + q[:, 2] ** 2), -1.0, 1.0)))
+    z = asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2]
+    z_left, z_right = _hold_z_targets(reference_path)
+    target = torch.where(side, torch.full_like(z, z_right), torch.full_like(z, z_left))
+    ok = (active
+          & (swing_f < force_max_n)
+          & (tilt < max_tilt_deg)
+          & ((z - target).abs() < z_tol))
+    return ok.float()
+
+
+def reset_to_single_leg_stance(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    fraction: float = 0.4,
+    joint_noise_rad: float = 0.035,
+    z_noise_m: float = 0.0,
+    tilt_noise_deg: float = 1.0,
+    asset_cfg=None,
+    reference_path=None,
+) -> None:
+    """Start a fraction of episodes in the side-matched one-leg reference pose.
+
+    The pose, root roll (right +21.8 deg, left -21.8 deg), pitch (-3.0 deg)
+    and trunk height (136.8 mm) come from the reference JSON. Root x/y are
+    global placement on a flat floor and are applied as 0. The
+    pose side follows the command side: in evaluation the caller forces the
+    command BEFORE ``reset`` (``env._single_leg_command_forced``); in training
+    the reset picks a side and stores it on the command term, which consumes it
+    during the command resample that runs after the reset events (mjlab resets
+    commands after events, so reading ``cmd`` here would see the previous
+    episode's side).
+
+    Every episode otherwise begins in the two-foot stand, so the policy had to
+    discover the weight shift, the lift AND the balance at once - the classic
+    setup that fails for an unstable task whose stabilising tube is narrow.
+    Starting some episodes inside the stance lets the policy learn to HOLD it
+    first.
+    """
+    import math
+    from mjlab_microduck.tasks.single_leg_helpers import (
+        load_keyframes, reference_root, reset_root_offsets)
+
+    if env_ids is None or len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device)
+    k = int(round(len(env_ids) * fraction))
+    if k <= 0:
+        return
+    pick = env_ids[torch.randperm(len(env_ids), device=env.device)[:k]]
+
+    name = getattr(asset_cfg, "name", "robot") if asset_cfg is not None else "robot"
+    asset = env.scene[name]
+    kf = load_keyframes(reference_path)
+    left = reference_root(kf, False)
+    right = reference_root(kf, True)
+    left_root = reset_root_offsets(kf, False)
+    right_root = reset_root_offsets(kf, True)
+
+    # Side selection. Evaluation forces the command before reset; training
+    # hands the chosen side to the command resample that runs after the reset
+    # events (see SingleLegCommand._resample_command).
+    term = env.command_manager.get_term("twist")
+    cmd = env.command_manager.get_command("twist")
+    if bool(getattr(env, "_single_leg_command_forced", False)):
+        right_support = cmd[pick, 1] >= 0.5
+    else:
+        right_support = (torch.arange(k, device=env.device) % 2 == 0)
+        if not hasattr(term, "_reset_side"):
+            term._reset_side = torch.full(
+                (env.num_envs,), -1.0, device=env.device)
+        term._reset_side[pick] = right_support.to(torch.float32)
+    if hasattr(term, "_alpha_reset"):
+        term._alpha_reset[pick] = True
+
+    # joints: keyframe values are in policy order; map by name into the asset order
+    names = list(asset.joint_names)
+    pol2asset = [names.index(n) for n in POLICY_JOINT_NAMES]
+    default_jp = asset.data.default_joint_pos[pick].clone()
+    default_jv = torch.zeros_like(default_jp)
+    joint_limits = asset.data.joint_pos_limits[pick]
+    for p_idx, a_idx in enumerate(pol2asset):
+        noise = (torch.rand(k, device=env.device) * 2 - 1) * joint_noise_rad
+        left_value = float(left["joint_overrides"].get(p_idx, 0.0))
+        right_value = float(right["joint_overrides"].get(p_idx, 0.0))
+        val = torch.where(
+            right_support,
+            torch.full((k,), right_value, device=env.device),
+            torch.full((k,), left_value, device=env.device),
+        )
+        # Several reference joints sit on a hard limit (support hip yaw/roll,
+        # head roll); clamp the noise so no episode starts beyond the limit.
+        default_jp[:, a_idx] = torch.clamp(
+            val + noise,
+            min=joint_limits[:, a_idx, 0],
+            max=joint_limits[:, a_idx, 1],
+        )
+    asset.write_joint_state_to_sim(default_jp, default_jv, env_ids=pick)
+
+    # root: per-side reference roll / shift / height + small noise
+    rs = asset.data.default_root_state[pick].clone()
+    z_target = torch.where(
+        right_support,
+        torch.full((k,), float(right_root["z_m"]), device=env.device),
+        torch.full((k,), float(left_root["z_m"]), device=env.device),
+    )
+    shift = torch.where(
+        right_support,
+        torch.full((k,), float(right_root["y_m"]), device=env.device),
+        torch.full((k,), float(left_root["y_m"]), device=env.device),
+    )
+    # The reference roll and pitch are exact; only yaw gets <=1 deg noise.
+    roll = torch.where(
+        right_support,
+        torch.full((k,), float(right_root["roll_deg"]), device=env.device),
+        torch.full((k,), float(left_root["roll_deg"]), device=env.device),
+    )
+    pitch = torch.where(
+        right_support,
+        torch.full((k,), float(right_root["pitch_deg"]), device=env.device),
+        torch.full((k,), float(left_root["pitch_deg"]), device=env.device),
+    )
+    yaw = (torch.rand(k, device=env.device) * 2 - 1) * tilt_noise_deg
+    x_offset = torch.where(
+        right_support,
+        torch.full((k,), float(right_root["x_m"]), device=env.device),
+        torch.full((k,), float(left_root["x_m"]), device=env.device),
+    )
+    terrain_z = env.scene.terrain.env_origins[:, 2][pick]
+    rs[:, 0] = rs[:, 0] + x_offset
+    rs[:, 1] = rs[:, 1] + shift
+    rs[:, 2] = z_target + terrain_z + \
+        (torch.rand(k, device=env.device) * 2 - 1) * z_noise_m
+    half_r = torch.deg2rad(roll) * 0.5
+    half_p = torch.deg2rad(pitch) * 0.5
+    half_y = torch.deg2rad(yaw) * 0.5
+    cr, sr = torch.cos(half_r), torch.sin(half_r)
+    cp, sp = torch.cos(half_p), torch.sin(half_p)
+    cy, sy = torch.cos(half_y), torch.sin(half_y)
+    rs[:, 3:7] = torch.stack([
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ], dim=-1)
+    rs[:, 7:] = 0.0
+    asset.write_root_state_to_sim(rs, env_ids=pick)
+
+
+def set_action_delay(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
+    """Ramp the modelled actuator delay (control frames) with this run's clock.
+
+    Measured on hardware: 4-5 frames (80-100 ms). Training from scratch at the full
+    delay never learned the hold, while the zero-delay task is demonstrably learnable
+    (model_500), so start at zero and ramp - the policy learns the task first, then
+    the anticipation.
+    """
+    key = "_single_leg_delay_start"
+    start = getattr(env, key, None)
+    if start is None:
+        start = int(getattr(env, "common_step_counter", 0))
+        setattr(env, key, start)
+    step = int(getattr(env, "common_step_counter", 0)) - start
+    frames = 0.0
+    for stage in stages:
+        if step >= int(stage["step"]):
+            frames = float(stage["steps"])
+    try:
+        from mjlab_microduck.action_delay import set_delay_steps
+        set_delay_steps(frames)
+    except Exception:
+        pass
+    return {"action_delay_steps": frames}
+
+
+def set_assist_scale(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
+    """Linear ramp of the assistive force, on this run's own clock."""
+    key = "_single_leg_assist_start"
+    start = getattr(env, key, None)
+    if start is None:
+        start = int(getattr(env, "common_step_counter", 0))
+        setattr(env, key, start)
+    step = int(getattr(env, "common_step_counter", 0)) - start
+    scale = float(stages[0]["scale"]) if stages else 0.0
+    for i, stage in enumerate(stages):
+        if step >= int(stage["step"]):
+            if i + 1 < len(stages) and int(stages[i + 1]["step"]) > int(stage["step"]):
+                nxt = stages[i + 1]
+                u = (step - int(stage["step"])) / (int(nxt["step"]) - int(stage["step"]))
+                scale = float(stage["scale"]) + u * (float(nxt["scale"]) - float(stage["scale"]))
+            else:
+                scale = float(stage["scale"])
+    try:
+        from mjlab_microduck import single_leg_assist
+        single_leg_assist.set_scale(scale)
+    except Exception:
+        pass
+    return {"assist_scale": scale}
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-22: capture-point observation and the postural-control reward library
+# (Zhou et al., arXiv 2608.00500). Without these a policy can only RECOVER balance
+# by hopping or re-planting - it cannot PREVENT the loss.
+# ---------------------------------------------------------------------------
+
+def _xgoduck_height(env):
+    asset = env.scene["robot"]
+    return asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2]
+
+
+def capture_point_obs(env: ManagerBasedRlEnv, command_name: str = "twist") -> torch.Tensor:
+    """(r, r_dot) in the base frame, relative to the support foot. 6 numbers."""
+    from mjlab_microduck.tasks.single_leg_capture import capture_state
+    r, rd = capture_state(env, command_name=command_name)
+    return torch.cat([r, rd], dim=-1)
+
+
+CONTACT_FORCE_N = 1.0     # paper: a foot is in contact above 1 N net force
+
+
+def _capture_gate(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    contact_force_n: float = CONTACT_FORCE_N,
+):
+    """Paper's g_t/ISS_t plus the task gate: (gate, single_support).
+
+    Contact is the per-foot 3D net-force norm above the paper's 1 N threshold,
+    read from the same sensor as `single_leg_hold_bonus` (`_foot_force_norm`).
+    ``gate`` is 1.0 only while the lift command is active AND the commanded
+    support foot is loaded, so the margin terms cannot penalise the two-foot
+    stand. ``single_support`` is the paper's ISS_t (exactly one foot in
+    contact) and also selects the paper's single- vs double-support constants.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    contact = _foot_force_norm(env) > contact_force_n
+    side = cmd[:, 1] >= 0.5  # True = right support (index 1)
+    support_idx = torch.where(side, torch.ones_like(side, dtype=torch.long),
+                              torch.zeros_like(side, dtype=torch.long))
+    support_loaded = contact.gather(1, support_idx.unsqueeze(1)).squeeze(1)
+    active = cmd[:, 0] > 0.5
+    gate = (active & support_loaded).float()
+    single_support = contact.sum(dim=-1) == 1
+    return gate, single_support
+
+
+def _capture_world_state(env: ManagerBasedRlEnv, command_name: str):
+    """`capture_state` rotated back to the world frame, plus the pendulum rate.
+
+    The paper defines xi, the support polygon and the margin in the
+    world/horizontal plane. `capture_state` returns the base-frame pair (the
+    actor observation), and at the 22 deg stance lean the base-frame x axis
+    mixes in the ~0.11 m CoM height: sin(22 deg) * 0.11 m ~ 41 mm, larger than
+    the 24 mm half-sole. Rotating back (r_w = R r_b) removes it.
+    """
+    from mjlab_microduck.tasks.single_leg_capture import (
+        capture_state, omega0, rotation_matrix)
+    asset = env.scene["robot"]
+    r_b, rd_b = capture_state(env, command_name=command_name)
+    R = rotation_matrix(asset.data.root_link_quat_w)  # (N, 3, 3) body -> world
+    r_w = torch.einsum('nij,nj->ni', R, r_b)
+    rd_w = torch.einsum('nij,nj->ni', R, rd_b)
+    # The paper's h_t is the proxy-CoM height; this code passes the trunk
+    # height (they differ by a few mm here). Both are below the paper's 0.25 m
+    # floor for this duck (~0.11 m), so omega is the same for every env and the
+    # per-env-vs-batch-mean distinction is moot. Keep the value identical to
+    # the audited one until a height above the floor is reachable.
+    w0 = omega0(_xgoduck_height(env).mean())
+    return r_w, rd_w, w0
+
+
+def _capture_support_frame(env: ManagerBasedRlEnv, command_name: str,
+                           r_w: torch.Tensor, rd_w: torch.Tensor,
+                           single_support: torch.Tensor):
+    """Paper's support centre and footprint for the support phase.
+
+    `capture_state` and `_capture_world_state` use the commanded support FOOT
+    in every phase. The paper's s_t is that foot's origin in single support,
+    but the MEAN of both feet in double support, and the margin is taken to
+    the support polygon. In a two-foot stand the two conventions differ by
+    half the stance vector, which is enough to saturate the margin for a stance
+    wider than ~36 mm. Keep the single-support frame and 24x18 mm sole, and in
+    double support re-centre on the foot midpoint and widen the rectangle to
+    the bounding box of both soles.
+
+    Returns ``(r_w, rd_w, half_x, half_y)`` with the same shapes/order.
+    """
+    from mjlab_microduck.tasks.single_leg_capture import SOLE_HALF_X, SOLE_HALF_Y
+    asset = env.scene["robot"]
+    ids, _ = asset.find_sites(["left_foot", "right_foot"], preserve_order=True)
+    ids = list(ids)
+    p = asset.data.site_pos_w[:, ids, :]           # (N, 2, 3) [left, right]
+    pd = asset.data.site_lin_vel_w[:, ids, :]
+    cmd = env.command_manager.get_command(command_name)
+    right = cmd[:, 1] >= 0.5                       # True = right support
+    support_idx = torch.where(right, torch.ones_like(right, dtype=torch.long),
+                              torch.zeros_like(right, dtype=torch.long))
+    gather = support_idx.view(-1, 1, 1).expand(-1, 1, 3)
+    s_sup = p.gather(1, gather).squeeze(1)         # the frame capture_state used
+    sd_sup = pd.gather(1, gather).squeeze(1)
+    s_mean = 0.5 * (p[:, 0] + p[:, 1])
+    sd_mean = 0.5 * (pd[:, 0] + pd[:, 1])
+
+    # Not exactly one contact -> double support. Rows with no contact at all
+    # also land here, but the gate is zero for them, so the value is unused.
+    double = (~single_support).unsqueeze(-1)
+    r_w = torch.where(double, r_w + (s_sup - s_mean), r_w)
+    rd_w = torch.where(double, rd_w + (sd_sup - sd_mean), rd_w)
+
+    # Bounding rectangle of the two soles, centred on their midpoint.
+    half_x = 0.5 * (p[:, 0, 0] - p[:, 1, 0]).abs() + SOLE_HALF_X
+    half_y = 0.5 * (p[:, 0, 1] - p[:, 1, 1]).abs() + SOLE_HALF_Y
+    half_x = torch.where(single_support, torch.full_like(half_x, SOLE_HALF_X), half_x)
+    half_y = torch.where(single_support, torch.full_like(half_y, SOLE_HALF_Y), half_y)
+    return r_w, rd_w, half_x, half_y
+
+
+def capture_margin_penalty(env: ManagerBasedRlEnv, command_name: str = "twist",
+                           deadband_m: float = 0.02, cap: float = 0.04,
+                           double_deadband_m: float = 0.03,
+                           contact_force_n: float = CONTACT_FORCE_N) -> torch.Tensor:
+    """Paper P_MoS,t = g_t * min([delta - m]_+, 0.04), plus the task gate.
+
+    The margin is world/horizontal, to the single-support sole in single
+    support and to the both-soles rectangle about the foot midpoint in double
+    support. delta is 0.02 m in single support and 0.03 m in double support.
+    The term is zero unless the lift command is active and the support foot is
+    loaded (the plan's training gate).
+    """
+    from mjlab_microduck.tasks.single_leg_capture import support_margin
+    gate, single = _capture_gate(env, command_name, contact_force_n)
+    r_w, rd_w, w0 = _capture_world_state(env, command_name)
+    r_w, rd_w, half_x, half_y = _capture_support_frame(
+        env, command_name, r_w, rd_w, single)
+    m = support_margin(r_w, rd_w, w0, half_x, half_y)
+    delta = torch.where(single, torch.full_like(m, deadband_m),
+                        torch.full_like(m, double_deadband_m))
+    return gate * torch.clamp(delta - m, min=0.0).clamp(max=cap)
+
+
+def capture_ttb_penalty(env: ManagerBasedRlEnv, command_name: str = "twist",
+                        reaction_s: float = 0.30, cap: float = 0.09,
+                        double_reaction_s: float = 0.20,
+                        contact_force_n: float = CONTACT_FORCE_N) -> torch.Tensor:
+    """Paper P_TTB,t = g_t * min([tau - m / max(w0*||xi_xy - s_xy||, 0.01)]^2, 0.09).
+
+    tau is 0.30 s in single support and 0.20 s in double support. The distance
+    is horizontal (r already is support-relative, so ||xi_xy - s_xy|| is the
+    horizontal norm of r + rdot/w0) and the 0.01 floor applies to the PRODUCT,
+    as in the paper. The centre and footprint are the paper's per support
+    phase (foot midpoint and both-soles rectangle in double support). Same
+    lift/load gate as the margin term.
+    """
+    from mjlab_microduck.tasks.single_leg_capture import support_margin
+    gate, single = _capture_gate(env, command_name, contact_force_n)
+    r_w, rd_w, w0 = _capture_world_state(env, command_name)
+    r_w, rd_w, half_x, half_y = _capture_support_frame(
+        env, command_name, r_w, rd_w, single)
+    m = support_margin(r_w, rd_w, w0, half_x, half_y)
+    xi_xy = r_w[:, :2] + rd_w[:, :2] / w0
+    dist = torch.linalg.vector_norm(xi_xy, dim=-1)
+    T = m / torch.clamp(w0 * dist, min=0.01)
+    tau = torch.where(single, torch.full_like(T, reaction_s),
+                      torch.full_like(T, double_reaction_s))
+    return gate * torch.clamp(tau - T, min=0.0).pow(2).clamp(max=cap)
+
+
+def _action_ring(env):
+    """Last three raw actions, updated once per env step.
+
+    The paper initialises the action history to zero at every episode reset.
+    The history lives on the env object: the old module-global keyed by
+    `id(env)` aliased a recycled id (a new env inherited the dead one's
+    history) and never reset, so the first step of each episode was free and a
+    reset carried the previous episode's actions across.
+    """
+    am = env.action_manager
+    a = getattr(am, "action", None)
+    if a is None:
+        a = getattr(am, "_action", None)
+    if a is None:
+        return None
+    step = int(getattr(env, "common_step_counter", 0))
+    if getattr(env, "_xg_act_step", None) != step:
+        prev = getattr(env, "_xg_act_prev", None)
+        if prev is None:
+            prev = [torch.zeros_like(a), torch.zeros_like(a), torch.zeros_like(a)]
+        prev = [a.clone(), prev[0], prev[1]]
+        reset = getattr(env, "episode_length_buf", None)
+        if reset is not None:
+            # No `.any()` host sync: `where` is a no-op for envs that did not
+            # just reset, and this runs every control step at 50 Hz.
+            fresh = (reset <= 1).view(-1, 1)
+            zero = torch.zeros_like(a)
+            prev = [prev[0]] + [torch.where(fresh, zero, p) for p in prev[1:]]
+        setattr(env, "_xg_act_prev", prev)
+        setattr(env, "_xg_act_step", step)
+    return getattr(env, "_xg_act_prev")
+
+
+def stance_rate_penalty(env: ManagerBasedRlEnv, command_name: str = "twist",
+                        ankle_w: float = 1.0, knee_w: float = 0.35,
+                        contact_force_n: float = CONTACT_FORCE_N) -> torch.Tensor:
+    """Ankle->knee->hip hierarchy: rate most on the ankle, less on the knee, none on the hip.
+
+    Penalising the ankle's RATE rather than its use steers it toward smooth sustained
+    torque that holds the CoM in place instead of chasing it - which is the limit cycle
+    this duck's policies fall into. The paper gates P_J by ISS_t (exactly one foot
+    in contact), so the two-foot stand pays nothing.
+    """
+    h = _action_ring(env)
+    if h is None:
+        return torch.zeros(env.num_envs, device=env.device)
+    a, a1 = h[0], h[1]
+    per_joint = (a - a1).pow(2)               # (N, 14)
+    if per_joint.shape[-1] < 14:
+        return torch.zeros(env.num_envs, device=env.device)
+    cmd = env.command_manager.get_command(command_name)
+    right = cmd[:, 1] >= 0.5                  # 1 = right support -> stance leg is the right
+    ank = torch.where(right, per_joint[:, 13], per_joint[:, 4])
+    kne = torch.where(right, per_joint[:, 12], per_joint[:, 3])
+    _, single = _capture_gate(env, command_name, contact_force_n)
+    return (ankle_w * ank + knee_w * kne) * single.float()
+
+
+def action_jerk_penalty(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Second difference of the action: suppresses high-frequency chatter."""
+    h = _action_ring(env)
+    if h is None:
+        return torch.zeros(env.num_envs, device=env.device)
+    a, a1, a2 = h[0], h[1], h[2]
+    return (a - 2.0 * a1 + a2).pow(2).sum(dim=-1)

@@ -1,0 +1,57 @@
+{
+ "stand_z": 0.139158,
+ "lift_mm": 10.0,
+ "source": "Measured 2026-12-23 from model_500 on the balance task (capture obs off, assist off, reference reset off), seed 42, 256 envs, 96 valid; stable stance parameters: trunk z 136.8 mm, roll 21.8 deg, pitch -3.0 deg, plus the artifact joints. The artifact's root_rel x/y (-9.4/-17.1 mm) and yaw are GLOBAL PLACEMENT metadata on a flat floor and are intentionally not applied (reference x/y = 0). Left is the full mirror (roll mirrored, pitch copied); the support footprint is world-axis aligned.",
+ "why": "The static solver keyframe failed its own PD validation; this is the pose the good 2026-12-17 policy actually held under the reference measurement. Left is generated as the full mirror of the measured right pose so the two sides cannot drift apart.",
+ "stand": {
+  "joint_overrides": {},
+  "trunk_shift_mm": 0.0,
+  "trunk_z": 0.139158
+ },
+ "right": {
+  "joint_overrides": {
+   "0": -0.2179,
+   "1": 0.0941,
+   "2": 0.7694,
+   "3": -0.0054,
+   "4": -0.0861,
+   "5": 0.4917,
+   "6": -0.2077,
+   "7": -0.7812,
+   "8": -0.4,
+   "9": 0.2298,
+   "10": -0.2824,
+   "11": 0.2387,
+   "12": 0.241,
+   "13": 0.0234
+  },
+  "root_roll_deg": 21.8,
+  "root_pitch_deg": -3.0,
+  "trunk_x_mm": 0.0,
+  "trunk_shift_mm": 0.0,
+  "trunk_z": 0.1368
+ },
+ "left": {
+  "joint_overrides": {
+   "0": -0.2298,
+   "1": 0.2824,
+   "2": -0.2387,
+   "3": -0.241,
+   "4": -0.0234,
+   "5": 0.4917,
+   "6": -0.2077,
+   "7": 0.7812,
+   "8": 0.4,
+   "9": 0.2179,
+   "10": -0.0941,
+   "11": -0.7694,
+   "12": 0.0054,
+   "13": 0.0861
+  },
+  "root_roll_deg": -21.8,
+  "root_pitch_deg": -3.0,
+  "trunk_x_mm": 0.0,
+  "trunk_shift_mm": -0.0,
+  "trunk_z": 0.1368
+ }
+}

@@ -417,7 +417,8 @@ def main(argv=None) -> int:
                     help="target sole clearance of the swing foot, mm")
     ap.add_argument("--fallback-lift-mm", type=float, default=20.0)
     ap.add_argument("--hold-s", type=float, default=10.0)
-    ap.add_argument("--out", default="src/mjlab_microduck/tasks/single_leg_keyframes.json")
+    # Legacy research output only; training uses single_leg_reference.json.
+    ap.add_argument("--out", default="single_leg_keyframes.solved.json")
     args = ap.parse_args(argv)
 
     model = build_model()

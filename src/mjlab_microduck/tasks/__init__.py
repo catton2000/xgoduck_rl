@@ -496,6 +496,11 @@ XgoduckSingleLegHeadTermRlCfg = replace(
     XgoduckSingleLegRlCfg,
     run_name="xgoduck_headterm",
 )
+XgoduckSingleLegRealRlCfg = replace(
+    XgoduckSingleLegRlCfg,
+    experiment_name="xgoduck_single_leg_real",
+    run_name="xgoduck_real",
+)
 
 
 def _retarget_xgoduck_standup(cfg):
@@ -746,6 +751,11 @@ def _xgoduck_single_leg_cfg(env_factory=None, **kwargs):
     cfg.scene.entities = {"robot": deepcopy(XGODUCK_SITSTAND_ROBOT_CFG)}
     cfg.scene.entities["robot"].spec_fn = _single_leg_padded_spec
     cfg.scene.entities["robot"].collisions = (deepcopy(XGODUCK_GETUP_COLLISION),)
+    # The factory's soft-limit override is applied to the sitstand factory's
+    # entity, which this wrapper then replaces; re-apply it to the real one.
+    from .microduck_single_leg_env_cfg import apply_soft_limit_override
+    cfg.scene.entities["robot"] = apply_soft_limit_override(
+        cfg.scene.entities["robot"])
     # Offset from default_root_state (z = XGODUCK_STAND_Z), not an absolute z.
     cfg.events["reset_base"].params["pose_range"]["z"] = (-0.005, 0.005)
     if "randomize_head_com" in cfg.events:
@@ -767,6 +777,56 @@ def _xgoduck_single_leg_cfg(env_factory=None, **kwargs):
         cfg.curriculum.pop("push_magnitude", None)
     return configure_xgoduck_physics(cfg)
 
+
+
+def _xgoduck_single_leg_real_cfg(**kwargs):
+    """Single-leg task on the xgoduck robot with the xgoduck static reference.
+
+    The robot entity is already xgoduck (see _xgoduck_single_leg_cfg); the
+    remaining mismatch was the reference pose, which was solved on microduck
+    (support hip yaw 22.25 deg > xgoduck 12.605 deg). This task uses the
+    2026-12-25 xgoduck natural-swing-envelope static pose (margin 5.475 /
+    5.585 mm, support hip yaw +-25.78 deg at the hard limit, swing legs below
+    the root) and widens the tilt term so the target lean (~28.55 deg) is not
+    penalised.
+    """
+    from pathlib import Path as _Path
+    reference = _Path(__file__).resolve().parent / "single_leg_reference_xgoduck.json"
+    cfg = _xgoduck_single_leg_cfg(single_leg_reference=str(reference), **kwargs)
+    cfg.rewards["tilt"].params.update(deadband_deg=34.0, full_scale_deg=44.0)
+    cfg.rewards.pop("return_upright", None)
+    # Every tilt gate must be re-derived for the ~28.6 deg xgoduck stance, not
+    # just the `tilt` term: the hold bonus caps at 28 deg, the stance gate
+    # (swing clearance / CoM / force relief / support stillness) and the
+    # stillness term are microduck-tuned. Left at their defaults, the target
+    # pose earns none of the hold bonus and only 0.62 of the stance gate.
+    cfg.rewards["single_leg_hold"].params["max_tilt_deg"] = 44.0
+    cfg.rewards["single_leg_stillness"].params.update(
+        tilt_full_deg=34.0, tilt_zero_deg=60.0)
+    for _name in ("swing_foot_clear", "com_over_support",
+                  "swing_force_relief", "support_foot_still"):
+        cfg.rewards[_name].params.update(upright_deg=34.0, fallen_deg=50.0)
+    # capture_margin_penalty is clamp(deadband_m - margin, 0) (weight -2.0):
+    # the deadband is the tolerance below which the penalty starts, so a
+    # smaller deadband lets the policy drift further before being penalised.
+    # 0.004 (the spec's value) sits below the frozen solve's 5.475 / 5.585 mm
+    # polygon margin; the sim's 24x18 mm support-rectangle margin at the
+    # reference pose is ~12-16 mm (measured 2026-12-25), so the target pose
+    # pays no penalty.
+    cfg.rewards["capture_margin"].params["deadband_m"] = 0.004
+    if not kwargs.get("play", False):
+        from mjlab.managers import EventTermCfg, TerminationTermCfg
+        from . import single_leg_mdp as _single_leg_mdp
+        cfg.terminations["single_leg_swing_contact"] = TerminationTermCfg(
+            func=_single_leg_mdp.single_leg_swing_contact_hold,
+            params={"command_name": "twist", "force_max_n": 0.5, "hold_s": 0.10},
+        )
+        cfg.events["reset_single_leg_swing_state"] = EventTermCfg(
+            func=_single_leg_mdp.reset_single_leg_swing_state,
+            mode="reset",
+            params={},
+        )
+    return cfg
 
 register_mjlab_task(
     task_id="Mjlab-StandUp-Flat-XgoDuck",
@@ -825,6 +885,13 @@ register_mjlab_task(
     env_cfg=_xgoduck_single_leg_cfg(head_term=True),
     play_env_cfg=_xgoduck_single_leg_cfg(play=True, head_term=True),
     rl_cfg=XgoduckSingleLegHeadTermRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+register_mjlab_task(
+    task_id="Mjlab-SingleLeg-Flat-XgoDuck-Real",
+    env_cfg=_xgoduck_single_leg_real_cfg(),
+    play_env_cfg=_xgoduck_single_leg_real_cfg(play=True),
+    rl_cfg=XgoduckSingleLegRealRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

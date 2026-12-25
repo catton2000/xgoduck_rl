@@ -1,0 +1,939 @@
+{
+ "name": "static_balance_reference",
+ "date": "2026-12-23",
+ "generated_at": "2026-12-23T20:30:46",
+ "model": {
+  "scene_xml": "C:\\Users\\zhouz19\\WorkBuddy\\2026-11-02-16-35-59\\xgoduck_rl\\src\\mjlab_microduck\\robot\\microduck\\scene.xml",
+  "robot_xml": "C:\\Users\\zhouz19\\WorkBuddy\\2026-11-02-16-35-59\\xgoduck_rl\\src\\mjlab_microduck\\robot\\microduck\\robot_allcollisions.xml",
+  "sha256": {
+   "scene.xml": "f5dabec37b82929cd8f04d5d86399a707391b62b24bb7b44afa92eb249ad0a10",
+   "robot_allcollisions.xml": "4773ede589412f60b331abbacd38f53e8936c50a384a136c21c9de84f9dd45d6",
+   "assets/sole_left.stl": "db35f3b231c075fe1f9cb5449e7a698fb8ea97362daf8432be3e9700c2067574",
+   "assets/sole_right.stl": "a4f5c114aae7137d559cacfb71d77c981588850335de5a09a14f95a4192a218f"
+  }
+ },
+ "method": {
+  "script": "C:\\Users\\zhouz19\\WorkBuddy\\2026-11-02-16-35-59\\xgoduck-sim\\tools\\static_margin_training.py",
+  "solver": "multi-start pattern search (coordinate descent, step halving) in numpy; 14 joint variables; root roll/pitch solved in closed form for exact sole flatness, root z solved for sole on floor",
+  "contact_band_mm": 0.1,
+  "contact_band_note": "the support polygon is the convex hull of the foot collision mesh vertices within 0.1 mm of the fitted sole plane; the max static margin equals that polygon's inradius (Chebyshev radius). Band sensitivity of the cap: 13.02 mm @0.05, 14.46 @0.1, 15.94 @0.5, 16.67 @1.0 mm",
+  "root_convention": "x = y = 0, yaw = 0; roll/pitch in degrees are the values solved for sole flatness; z in metres puts the sole contact face on the floor; root quat = Ry(pitch) Rx(roll)",
+  "joint_order": [
+   "left_hip_yaw",
+   "left_hip_roll",
+   "left_hip_pitch",
+   "left_knee",
+   "left_ankle",
+   "neck_pitch",
+   "head_pitch",
+   "head_yaw",
+   "head_roll",
+   "right_hip_yaw",
+   "right_hip_roll",
+   "right_hip_pitch",
+   "right_knee",
+   "right_ankle"
+  ],
+  "joint_order_note": "policy order: left 5, head 4, right 5",
+  "units": "joints in radians (joints_deg = rad * 180/pi); lengths mm unless *_m",
+  "restarts": 20,
+  "seed": 0,
+  "positions_evaluated_this_run": "see out/hard.txt, out/soft.txt"
+ },
+ "constraints": {
+  "sole_flatzspread_max_mm": 0.5,
+  "sole_on_floor_min_z_max_mm": 0.5,
+  "swing_foot_min_z_mm": 10.0,
+  "other_collision_min_z_mm": 5.0,
+  "joint_limits_hard": "model jnt_range",
+  "joint_limits_soft": "centre +- 0.9 * half range",
+  "self_collision_penetration_max_mm": 0.05
+ },
+ "plateau": {
+  "statement": "the max-margin set is a continuum, not discrete solutions: every pose whose CoM lies at the support sole's Chebyshev centre with the swing foot clear, no other contact and joints in range is optimal",
+  "dimension": "14 joint DOF - 2 CoM-position constraints = 12-dim manifold",
+  "support_hip_roll": "pinned at +-22 deg (hard limit) in every optimal pose found",
+  "restarts_reaching_bound": "6 of 13 per side (within 0.01 mm of the cap)",
+  "representatives": "the stored poses are tie-break picks from that plateau (tidy = minimum joint deviation from HOME; witness = first pose to reach the bound), not distinct solutions"
+ },
+ "caveats": [
+  "static geometry only: no servo torque, friction cone, sole/floor deformation or dynamics; this is not a capture-point criterion",
+  "the support sole is assumed rigid and flat; the contact-band choice changes the cap between 13.0 and 16.7 mm",
+  "the scene's own position actuators (kp 0.55 Nm/rad, +-0.96 Nm) cannot hold the pose (collapse in ~0.4 s); a kp=50 kv=1 proxy holds for 30 s with ~0.3 mm/s CoM creep and <=0.29 Nm",
+  "training uses the mjlab BAM voltage actuator, not the XML position servo; kp50 is a proxy, not a reproduction of the trained actuator",
+  "not validated on hardware"
+ ],
+ "right_support": {
+  "hard": {
+   "root": {
+    "roll_deg": 29.17045790775566,
+    "pitch_deg": 2.568087046891993,
+    "z_m": 0.12257401709358642
+   },
+   "joints_rad": [
+    0.4858538126353969,
+    0.2560437440104849,
+    -1.570796326795005,
+    0.6155657793546659,
+    0.4529043527919502,
+    -0.7425292577237171,
+    0.04919512162941343,
+    -1.4202481566923544,
+    -0.25721185105170463,
+    -0.5235987755982988,
+    -0.3839724354387525,
+    0.6547076474509571,
+    0.09790377601312711,
+    -0.7634662977818216
+   ],
+   "joints_deg": [
+    27.83737292434811,
+    14.670225902528836,
+    -90.00000000000621,
+    35.26932116970362,
+    25.949507938082828,
+    -42.543792632550776,
+    2.818672841998139,
+    -81.37422523970673,
+    -14.737153506010241,
+    -29.999999999999996,
+    -22.0,
+    37.51198501387887,
+    5.609473163946329,
+    -43.7433966633765
+   ],
+   "margin_mm": 14.456419159957962,
+   "inradius_mm": 14.454654079500894,
+   "binding": "support polygon inradius (sole size); support hip roll at -22/+22 deg",
+   "verified": {
+    "sole_z_spread_mm": 0.09715450342503984,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 84.04168346392066,
+    "other_min_z_mm": 18.836249977656063,
+    "com_mm": [
+     36.761986893874955,
+     -17.73401299295493,
+     137.09791417081894
+    ],
+    "com_minus_chebyshev_mm": [
+     0.18254956069513328,
+     0.09172145053440092
+    ],
+    "poly_x_mm": [
+     19.946214044977975,
+     61.15800969579251
+    ],
+    "poly_y_mm": [
+     -34.44286942948335,
+     0.5510989620830069
+    ],
+    "poly_area_mm2": 996.2889802455007,
+    "at_limit": [
+     "left_hip_pitch",
+     "right_hip_yaw",
+     "right_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  },
+  "hard_witness": {
+   "root": {
+    "roll_deg": 27.73886727173701,
+    "pitch_deg": 5.32049242476955,
+    "z_m": 0.12043181693215405
+   },
+   "joints_rad": [
+    0.4917690254960466,
+    0.3660482464568279,
+    -1.570796326795005,
+    0.7348679698180824,
+    0.4503180117591285,
+    -0.7715706069511192,
+    0.0355474972644672,
+    -1.4503143947392092,
+    -0.4138488453234726,
+    -0.5235987755982988,
+    -0.3839724354387525,
+    0.7228722465544675,
+    0.03987769028728403,
+    -0.8353409003612181
+   ],
+   "joints_deg": [
+    28.176289656184846,
+    20.97301962014083,
+    -90.00000000000621,
+    42.10483316992329,
+    25.80132151252064,
+    -44.20773937464643,
+    2.03672156550681,
+    -83.09689378562717,
+    -23.711792193397397,
+    -29.999999999999996,
+    -22.0,
+    41.41752885471125,
+    2.28482335019121,
+    -47.861508045356025
+   ],
+   "margin_mm": 14.457127991736265,
+   "inradius_mm": 14.451854686280475,
+   "binding": "same cap, witness pose",
+   "verified": {
+    "sole_z_spread_mm": 0.0971545034250676,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 85.28862090304406,
+    "other_min_z_mm": 18.838956996260514,
+    "com_mm": [
+     38.073968629857056,
+     -17.341449821359475,
+     134.2789244738802
+    ],
+    "com_minus_chebyshev_mm": [
+     0.5373550024783819,
+     0.2680852230289472
+    ],
+    "poly_x_mm": [
+     21.222124733240882,
+     62.43921703943496
+    ],
+    "poly_y_mm": [
+     -34.05764470636614,
+     0.8887828942944938
+    ],
+    "poly_area_mm2": 996.288980245499,
+    "at_limit": [
+     "left_hip_pitch",
+     "right_hip_yaw",
+     "right_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  },
+  "soft": {
+   "root": {
+    "roll_deg": 33.91507476633289,
+    "pitch_deg": 17.95483652876538,
+    "z_m": 0.13114705691053288
+   },
+   "joints_rad": [
+    -0.2549799187647975,
+    0.2922719242325048,
+    0.566929993261985,
+    -1.4108846662273324,
+    0.7674712828366496,
+    0.7567977211202592,
+    0.03304648985886194,
+    -1.4148697198503373,
+    -0.20013397054286353,
+    0.38833575856873837,
+    -0.34557519189487723,
+    1.198847677080649,
+    0.4905947439111993,
+    -0.19817495686975778
+   ],
+   "joints_deg": [
+    -14.609273205811478,
+    16.7459477286899,
+    32.48269589329194,
+    -80.83773675454998,
+    43.97286540403111,
+    43.36131536530954,
+    1.8934243966346647,
+    -81.06606350828147,
+    -11.466831849301622,
+    22.250000000000004,
+    -19.8,
+    68.68891217578378,
+    28.10900827741316,
+    -11.35458863382424
+   ],
+   "margin_mm": 12.89380817994468,
+   "inradius_mm": 14.455969369955726,
+   "binding": "0.9 soft limits: support hip roll +-19.8 deg and hip yaw truncated, CoM cannot reach the Chebyshev centre",
+   "verified": {
+    "sole_z_spread_mm": 0.0971545034250676,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 163.57763482177506,
+    "other_min_z_mm": 18.83653613119881,
+    "com_mm": [
+     -16.192601546573755,
+     -22.686401641917907,
+     155.03983001109634
+    ],
+    "com_minus_chebyshev_mm": [
+     -0.6998646477697369,
+     2.0252838227159122
+    ],
+    "poly_x_mm": [
+     -32.504910041386196,
+     8.713775661428537
+    ],
+    "poly_y_mm": [
+     -43.39070156607383,
+     -8.921748763415351
+    ],
+    "poly_area_mm2": 996.2889802455016,
+    "at_limit": [
+     "right_hip_yaw",
+     "right_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  }
+ },
+ "left_support": {
+  "hard": {
+   "root": {
+    "roll_deg": -27.102216498486527,
+    "pitch_deg": -5.246802686889047,
+    "z_m": 0.12168653222504315
+   },
+   "joints_rad": [
+    -0.4363323129985824,
+    0.3839724354387525,
+    -0.37827463735284683,
+    -0.2559255451043341,
+    0.012676562548789098,
+    0.6071849502872214,
+    -0.08764752184641113,
+    1.6638288018996157,
+    -0.20015846561508624,
+    0.23531993725802564,
+    -0.06103263246130801,
+    -1.283512454999171,
+    0.6442833943792355,
+    -0.648310926365003
+   ],
+   "joints_deg": [
+    -25.0,
+    22.0,
+    -21.673540217159886,
+    -14.66345360406333,
+    0.7263135327792171,
+    34.78913503531849,
+    -5.021833086580038,
+    95.3303681811563,
+    -11.46823531355885,
+    13.482839240168202,
+    -3.4969122526060947,
+    -73.5398466239275,
+    36.914719308292945,
+    -37.14547989293136
+   ],
+   "margin_mm": 14.45418785712743,
+   "inradius_mm": 14.45307258545279,
+   "binding": "support polygon inradius (sole size); support hip roll at -22/+22 deg",
+   "verified": {
+    "sole_z_spread_mm": 0.09711598231201823,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 131.61861941793967,
+    "other_min_z_mm": 18.835334407744828,
+    "com_mm": [
+     -26.60863768565635,
+     19.508281437556516,
+     144.39183848592324
+    ],
+    "com_minus_chebyshev_mm": [
+     0.2235205633105558,
+     0.09604599907542255
+    ],
+    "poly_x_mm": [
+     -43.628074151420726,
+     -2.430519794794365
+    ],
+    "poly_y_mm": [
+     3.765662149660811,
+     37.92182205254142
+    ],
+    "poly_area_mm2": 996.270643852798,
+    "at_limit": [
+     "left_hip_yaw",
+     "left_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  },
+  "hard_witness": {
+   "root": {
+    "roll_deg": -26.17709000573147,
+    "pitch_deg": -7.442533937403191,
+    "z_m": 0.12092024920066823
+   },
+   "joints_rad": [
+    -0.4363323129985824,
+    0.3839724354387525,
+    -0.323075,
+    -0.27849999999999997,
+    -0.0234,
+    0.6042000000000001,
+    -0.10457500000000003,
+    1.7093250000000002,
+    -0.4188323129985912,
+    0.2179,
+    -0.0941,
+    -1.350025,
+    0.66165,
+    -0.7326499999999999
+   ],
+   "joints_deg": [
+    -25.0,
+    22.0,
+    -18.51083396618907,
+    -15.956874594393426,
+    -1.3407212406061264,
+    34.618109981804345,
+    -5.991706142580585,
+    97.93710831619946,
+    -23.997323858521565,
+    12.484750355900639,
+    -5.391532852181046,
+    -77.35073473714897,
+    37.90975251483091,
+    -41.977752860259756
+   ],
+   "margin_mm": 14.45616687386183,
+   "inradius_mm": 14.449588515266333,
+   "binding": "same cap, witness pose",
+   "verified": {
+    "sole_z_spread_mm": 0.09711598231201823,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 137.59286948819386,
+    "other_min_z_mm": 18.836445944769892,
+    "com_mm": [
+     -27.483570560171096,
+     19.248486139292826,
+     143.64079508883617
+    ],
+    "com_minus_chebyshev_mm": [
+     0.6115758029397768,
+     0.2666466114627474
+    ],
+    "poly_x_mm": [
+     -44.54092381420807,
+     -3.3461617572241136
+    ],
+    "poly_y_mm": [
+     3.492675169205567,
+     37.61744072947972
+    ],
+    "poly_area_mm2": 996.270643852798,
+    "at_limit": [
+     "left_hip_yaw",
+     "left_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  },
+  "soft": {
+   "root": {
+    "roll_deg": -33.522736213353944,
+    "pitch_deg": 17.10262834602837,
+    "z_m": 0.1338702515419489
+   },
+   "joints_rad": [
+    -0.38833575856873837,
+    0.34557519189487723,
+    -1.382451793599598,
+    -0.9245158499776848,
+    -0.035837375370292066,
+    0.76098286472269,
+    0.0028014421622168093,
+    1.6785679709188595,
+    -0.3724155356349681,
+    0.2629613336776409,
+    -0.3433334003464246,
+    -0.50584405965865,
+    1.4071325052910104,
+    -0.8301216869363689
+   ],
+   "joints_deg": [
+    -22.250000000000004,
+    19.8,
+    -79.20865315354776,
+    -52.97085629667132,
+    -2.053330357543821,
+    43.601106430384995,
+    0.1605108124450269,
+    96.17486035948895,
+    -21.337838416987584,
+    15.066574594860182,
+    -19.671554805725567,
+    -28.98272971020447,
+    80.62275376884487,
+    -47.56246914373414
+   ],
+   "margin_mm": 13.18253862782955,
+   "inradius_mm": 14.454640302619124,
+   "binding": "0.9 soft limits: support hip roll +-19.8 deg and hip yaw truncated, CoM cannot reach the Chebyshev centre",
+   "verified": {
+    "sole_z_spread_mm": 0.09711598231204599,
+    "sole_min_z_mm": 0.0,
+    "swing_min_z_mm": 161.24772586249975,
+    "other_min_z_mm": 18.838632453263276,
+    "com_mm": [
+     -17.196467078955152,
+     22.33154983324462,
+     156.89056837250988
+    ],
+    "com_minus_chebyshev_mm": [
+     -0.727753967657594,
+     -1.714596471251207
+    ],
+    "poly_x_mm": [
+     -33.44322397217829,
+     7.772407582993928
+    ],
+    "poly_y_mm": [
+     8.28348774602566,
+     42.69292460086965
+    ],
+    "poly_area_mm2": 996.2706438527971,
+    "at_limit": [
+     "left_hip_yaw",
+     "left_hip_roll"
+    ],
+    "self_contacts": [],
+    "floor_contacts_support": 3,
+    "floor_contacts_other": 0,
+    "feasible": {
+     "sole_flat": true,
+     "sole_on_floor": true,
+     "swing_clearance": true,
+     "other_clearance": true,
+     "joint_limits": true,
+     "no_self_collision": true
+    }
+   }
+  }
+ },
+ "mirror_symmetric": {
+  "rule": "q_mirror = [-q_R(5), neck_pitch, head_pitch, -head_yaw, -head_roll, -q_L(5)]; root roll -> -roll, pitch unchanged, z unchanged",
+  "right_to_left": {
+   "exact_mirror": {
+    "root": {
+     "roll_deg": -29.170362930604817,
+     "pitch_deg": 2.5681482826257382,
+     "z_m": 0.12257403521721383
+    },
+    "joints_rad": [
+     0.5235987755982988,
+     0.3839724354387525,
+     -0.6547076474509571,
+     -0.09790377601312711,
+     0.7634662977818216,
+     -0.7425292577237171,
+     0.04919512162941343,
+     1.4202481566923544,
+     0.25721185105170463,
+     -0.4858538126353969,
+     -0.2560437440104849,
+     1.570796326795005,
+     -0.6155657793546659,
+     -0.4529043527919502
+    ],
+    "joints_deg": [
+     29.999999999999996,
+     22.0,
+     -37.51198501387887,
+     -5.609473163946329,
+     43.7433966633765,
+     -42.543792632550776,
+     2.818672841998139,
+     81.37422523970673,
+     14.737153506010241,
+     -27.83737292434811,
+     -14.670225902528836,
+     90.00000000000621,
+     -35.26932116970362,
+     -25.949507938082828
+    ],
+    "margin_mm": 14.36306245236881,
+    "inradius_mm": 14.453387478846688,
+    "binding": "exact mirror of the other side's optimum",
+    "verified": {
+     "sole_z_spread_mm": 0.09711598231201823,
+     "sole_min_z_mm": 0.0,
+     "swing_min_z_mm": 84.04158322555774,
+     "other_min_z_mm": 18.836252879304514,
+     "com_mm": [
+      36.69042442090936,
+      17.665263827205184,
+      136.96030670185013
+     ],
+     "com_minus_chebyshev_mm": [
+      0.11381373346126128,
+      -0.16066995214152752
+     ],
+     "poly_x_mm": [
+      19.946083135018373,
+      61.15787963897785
+     ],
+     "poly_y_mm": [
+      -0.5509002553554347,
+      34.44306933455341
+     ],
+     "poly_area_mm2": 996.2706438527962,
+     "at_limit": [
+      "left_hip_yaw",
+      "left_hip_roll",
+      "right_hip_pitch"
+     ],
+     "self_contacts": [],
+     "floor_contacts_support": 3,
+     "floor_contacts_other": 0,
+     "feasible": {
+      "sole_flat": true,
+      "sole_on_floor": true,
+      "swing_clearance": true,
+      "other_clearance": true,
+      "joint_limits": true,
+      "no_self_collision": true
+     }
+    }
+   },
+   "refined": {
+    "root": {
+     "roll_deg": -29.170362930604817,
+     "pitch_deg": 2.5681482826257382,
+     "z_m": 0.12257403521721383
+    },
+    "joints_rad": [
+     0.5235987755982988,
+     0.3839724354387525,
+     -0.6547076474509571,
+     -0.09790377601312711,
+     0.7634662977818216,
+     -0.7378417577237172,
+     0.05700762162941343,
+     1.4264981566923545,
+     0.23221185105170464,
+     -0.4858538126353969,
+     -0.3060437440104849,
+     1.5707963267948664,
+     -0.5655657793546659,
+     -0.49509185279195017
+    ],
+    "joints_deg": [
+     29.999999999999996,
+     22.0,
+     -37.51198501387887,
+     -5.609473163946329,
+     43.7433966633765,
+     -42.275218666083205,
+     3.2662961194440947,
+     81.7323238616635,
+     13.304759018183182,
+     -27.83737292434811,
+     -17.535014878182952,
+     89.99999999999827,
+     -32.4045321940495,
+     -28.366673636290987
+    ],
+    "margin_mm": 14.456150319917187,
+    "inradius_mm": 14.453387478846688,
+    "binding": "local refinement from the exact mirror",
+    "verified": {
+     "sole_z_spread_mm": 0.09711598231201823,
+     "sole_min_z_mm": 0.0,
+     "swing_min_z_mm": 82.94780239851983,
+     "other_min_z_mm": 18.836252879304514,
+     "com_mm": [
+      36.80345069890501,
+      17.711913630940263,
+      137.096674091708
+     ],
+     "com_minus_chebyshev_mm": [
+      0.2268400114569108,
+      -0.11402014840644972
+     ],
+     "poly_x_mm": [
+      19.946083135018373,
+      61.15787963897785
+     ],
+     "poly_y_mm": [
+      -0.5509002553554347,
+      34.44306933455341
+     ],
+     "poly_area_mm2": 996.2706438527962,
+     "at_limit": [
+      "left_hip_yaw",
+      "left_hip_roll",
+      "right_hip_pitch"
+     ],
+     "self_contacts": [],
+     "floor_contacts_support": 3,
+     "floor_contacts_other": 0,
+     "feasible": {
+      "sole_flat": true,
+      "sole_on_floor": true,
+      "swing_clearance": true,
+      "other_clearance": true,
+      "joint_limits": true,
+      "no_self_collision": true
+     }
+    }
+   },
+   "refinement_max_joint_change_deg": 2.8647889756541187,
+   "refinement_joint_changes_deg": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.26857396646757087,
+    0.44762327744595565,
+    0.3580986219567696,
+    -1.4323944878270578,
+    0.0,
+    -2.8647889756541156,
+    -7.938664484932938e-12,
+    2.8647889756541187,
+    -2.41716569820816
+   ],
+   "note": "the model is not exactly left/right symmetric (sole_left vs sole_right are different meshes: 7896 vs 7946 vertices, contact-face inradius 14.453 vs 14.455 mm; ankle masses differ by 5e-7 kg), so the exact mirror loses 0.09 mm; ~3.6 deg of asymmetry correction recovers the cap"
+  },
+  "left_to_right": {
+   "exact_mirror": {
+    "root": {
+     "roll_deg": 27.10223007850729,
+     "pitch_deg": -5.246914800621227,
+     "z_m": 0.12168658069296856
+    },
+    "joints_rad": [
+     -0.23531993725802564,
+     0.06103263246130801,
+     1.283512454999171,
+     -0.6442833943792355,
+     0.648310926365003,
+     0.6071849502872214,
+     -0.08764752184641113,
+     -1.6638288018996157,
+     0.20015846561508624,
+     0.4363323129985824,
+     -0.3839724354387525,
+     0.37827463735284683,
+     0.2559255451043341,
+     -0.012676562548789098
+    ],
+    "joints_deg": [
+     -13.482839240168202,
+     3.4969122526060947,
+     73.5398466239275,
+     -36.914719308292945,
+     37.14547989293136,
+     34.78913503531849,
+     -5.021833086580038,
+     -95.3303681811563,
+     11.46823531355885,
+     25.0,
+     -22.0,
+     21.673540217159886,
+     14.66345360406333,
+     -0.7263135327792171
+    ],
+    "margin_mm": 14.362900290702074,
+    "inradius_mm": 14.454511435373524,
+    "binding": "exact mirror of the other side's optimum",
+    "verified": {
+     "sole_z_spread_mm": 0.0971545034250676,
+     "sole_min_z_mm": 0.0,
+     "swing_min_z_mm": 131.61846672581865,
+     "other_min_z_mm": 18.835332152599403,
+     "com_mm": [
+      -26.565393138806137,
+      -19.427350199118994,
+      144.2896526167724
+     ],
+     "com_minus_chebyshev_mm": [
+      0.2692212570150482,
+      -0.015142634444707814
+     ],
+     "poly_x_mm": [
+      -43.62783521225198,
+      -2.4302806908133925
+     ],
+     "poly_y_mm": [
+      -37.921794132199324,
+      -3.765634315230023
+     ],
+     "poly_area_mm2": 996.2889802455007,
+     "at_limit": [
+      "right_hip_yaw",
+      "right_hip_roll"
+     ],
+     "self_contacts": [],
+     "floor_contacts_support": 3,
+     "floor_contacts_other": 0,
+     "feasible": {
+      "sole_flat": true,
+      "sole_on_floor": true,
+      "swing_clearance": true,
+      "other_clearance": true,
+      "joint_limits": true,
+      "no_self_collision": true
+     }
+    }
+   },
+   "refined": {
+    "root": {
+     "roll_deg": 27.10223007850729,
+     "pitch_deg": -5.246914800621227,
+     "z_m": 0.12168658069296856
+    },
+    "joints_rad": [
+     -0.23531993725802564,
+     0.06103263246130801,
+     1.283512454999171,
+     -0.6942833943792356,
+     0.6092484263650029,
+     0.6571849502872215,
+     -0.037647521846411125,
+     -1.6013288018996157,
+     0.15015846561508622,
+     0.4363323129985824,
+     -0.3839724354387525,
+     0.37827463735284683,
+     0.2559255451043341,
+     -0.012676562548789098
+    ],
+    "joints_deg": [
+     -13.482839240168202,
+     3.4969122526060947,
+     73.5398466239275,
+     -39.77950828394706,
+     34.907363505701575,
+     37.65392401097261,
+     -2.1570441109259217,
+     -91.74938196158867,
+     8.603446337904733,
+     25.0,
+     -22.0,
+     21.673540217159886,
+     14.66345360406333,
+     -0.7263135327792171
+    ],
+    "margin_mm": 14.45216563221946,
+    "inradius_mm": 14.454511435373524,
+    "binding": "local refinement from the exact mirror",
+    "verified": {
+     "sole_z_spread_mm": 0.0971545034250676,
+     "sole_min_z_mm": 0.0,
+     "swing_min_z_mm": 133.74996559870934,
+     "other_min_z_mm": 18.835332152599403,
+     "com_mm": [
+      -27.083770026987704,
+      -19.30328252678734,
+      144.00940166673251
+     ],
+     "com_minus_chebyshev_mm": [
+      -0.24915563116651926,
+      0.10892503788694982
+     ],
+     "poly_x_mm": [
+      -43.62783521225198,
+      -2.4302806908133925
+     ],
+     "poly_y_mm": [
+      -37.921794132199324,
+      -3.765634315230023
+     ],
+     "poly_area_mm2": 996.2889802455007,
+     "at_limit": [
+      "right_hip_yaw",
+      "right_hip_roll"
+     ],
+     "self_contacts": [],
+     "floor_contacts_support": 3,
+     "floor_contacts_other": 0,
+     "feasible": {
+      "sole_flat": true,
+      "sole_on_floor": true,
+      "swing_clearance": true,
+      "other_clearance": true,
+      "joint_limits": true,
+      "no_self_collision": true
+     }
+    }
+   },
+   "refinement_max_joint_change_deg": 3.580986219567645,
+   "refinement_joint_changes_deg": [
+    0.0,
+    0.0,
+    0.0,
+    -2.8647889756541187,
+    -2.2381163872297845,
+    2.8647889756541187,
+    2.8647889756541165,
+    3.580986219567645,
+    -2.864788975654117,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "note": "the model is not exactly left/right symmetric (sole_left vs sole_right are different meshes: 7896 vs 7946 vertices, contact-face inradius 14.453 vs 14.455 mm; ankle masses differ by 5e-7 kg), so the exact mirror loses 0.09 mm; ~3.6 deg of asymmetry correction recovers the cap"
+  }
+ },
+ "verification": {
+  "json_roundtrip": true,
+  "n_joints_right": 14,
+  "deg_matches_rad": true,
+  "margin_matches_optimizer": true,
+  "inradius_matches_optimizer": true,
+  "reeval_sole_flat_min_z_mm": 0.0,
+  "reeval_sole_z_spread_mm": 0.09715450342503984,
+  "reeval_margin_mm": 14.456419159957962,
+  "reeval_swing_mm": 84.04168346392066,
+  "reeval_other_mm": 18.836249977656063
+ }
+}
