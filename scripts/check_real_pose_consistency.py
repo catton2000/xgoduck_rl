@@ -2,9 +2,10 @@
 """Pre-training consistency gate for the real-pose single-leg run.
 
 Checks that the xgoduck reference JSON, the Real task config, the clean-stance
-evaluator and the S1 command all agree with the frozen natural-envelope solve
-(``xgoduck-sim/out/xgoduck_swing_envelope_fixed.json``).  ``check_consistency``
-returns a list of problems; an empty list means consistent.
+evaluator and the S1 command all agree with the forward solve with head_yaw
+limited to +-88 deg and the right reference head_yaw fixed at +88 deg
+(``xgoduck-sim/out/xgoduck_swing_envelope_head88_both.json``, 2026-12-28).
+``check_consistency`` returns a list of problems; an empty list means consistent.
 
 Run from the xgoduck_rl repo root with the project venv:
 
@@ -25,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REFERENCE = (
     REPO_ROOT / "src/mjlab_microduck/tasks/single_leg_reference_xgoduck.json")
 DEFAULT_FIXED = (
-    REPO_ROOT.parent / "xgoduck-sim/out/xgoduck_swing_envelope_fixed.json")
+    REPO_ROOT.parent / "xgoduck-sim/out/xgoduck_swing_envelope_head88_both.json")
 EVAL_SCRIPT = REPO_ROOT / "scripts/eval_clean_stance.py"
 ROBOT_XML = (
     REPO_ROOT / "src/mjlab_microduck/robot/xgoduck/"

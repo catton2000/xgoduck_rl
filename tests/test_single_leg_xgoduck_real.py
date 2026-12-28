@@ -20,8 +20,8 @@ class ReferenceTest(unittest.TestCase):
         self.assertGreaterEqual(left_yaw, -12.605)
         self.assertGreaterEqual(right_yaw, -25.79)
         self.assertLessEqual(left_yaw, 25.79)
-        self.assertAlmostEqual(data['right']['trunk_z'], 0.151068, places=4)
-        self.assertAlmostEqual(data['left']['trunk_z'], 0.152462, places=4)
+        self.assertAlmostEqual(data['right']['trunk_z'], 0.152730, places=4)
+        self.assertAlmostEqual(data['left']['trunk_z'], 0.152519, places=4)
         self.assertAlmostEqual(data['right']['root_roll_deg'], 28.544, places=1)
         self.assertAlmostEqual(data['left']['root_roll_deg'], -28.555, places=1)
 
@@ -66,8 +66,8 @@ class TaskConfigTest(unittest.TestCase):
         self.assertTrue(str(hold['reference_path']).endswith(
             'single_leg_reference_xgoduck.json'))
         left_z, right_z = _hold_z_targets(hold['reference_path'])
-        self.assertAlmostEqual(right_z, 0.151068, places=6)
-        self.assertAlmostEqual(left_z, 0.152463, places=6)
+        self.assertAlmostEqual(right_z, 0.152730, places=6)
+        self.assertAlmostEqual(left_z, 0.152519, places=6)
 
     def test_old_task_keeps_the_default_reference(self):
         from mjlab.tasks.registry import load_env_cfg

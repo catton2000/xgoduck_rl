@@ -104,7 +104,7 @@
           <geom type="mesh" class="visual" mesh="head_pitch"/>
           <geom type="mesh" name="head_pitch_collision" class="collision" mesh="head_pitch"/>
           <body name="yaw_roll_motion" pos="0 -0.01925 -0.0145" quat="0.499998 0.5 0.5 -0.500002">
-            <joint axis="0 0 1" name="head_yaw" type="hinge" range="-2.967059728390373 2.967059728390348" class="chosen_actuator"/>
+            <joint axis="0 0 1" name="head_yaw" type="hinge" range="-1.5358897417550099 1.5358897417550099" class="chosen_actuator"/>
             <joint axis="0 0 1" name="passive_head_yaw_backlash" type="hinge" class="backlash"/>
             <inertial pos="0.0048715591860946 -0.0004097051891090164 0.01504781421109255" mass="0.034726824762528441" fullinertia="0.0000056830736990179213 0.0000049857285676307779 0.0000069105910434355944 -8.5902390124045866e-8 -5.3370585348362214e-8 1.3651488893775497e-9" />
             <geom type="mesh" class="visual" mesh="head_yaw"/>
