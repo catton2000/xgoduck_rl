@@ -74,6 +74,14 @@ _TRUNK_MIN = float(_os.environ.get("XGODUCK_TRUNK_MIN", 0.115))
 # instead of letting the run's local clock restart the curricula.
 _PUSH_MAX = _os.environ.get("XGODUCK_PUSH_MAX")
 _CLEAR_TARGET = _os.environ.get("XGODUCK_CLEAR_TARGET")
+# 2026-12-27: per-env horizontal CoM offset randomization (mm, 0 disables).
+_COM_OFFSET_M = single_leg_mdp.parse_com_offset_range(
+    _os.environ.get("XGODUCK_COM_OFFSET_RANGE", "5"))
+# 2026-12-27: head servo sag (deg, 'yaw,roll', '0' disables) and KP/KD DR.
+_HEAD_SAG_RAD = single_leg_mdp.parse_head_sag_range(
+    _os.environ.get("XGODUCK_HEAD_SAG_DEG", "17,20"))
+_MOTOR_GAIN_DR = _os.environ.get("XGODUCK_MOTOR_GAIN_DR", "1") not in (
+    "0", "false", "False")
 
 
 def _reference_reset_fraction() -> float:
@@ -141,9 +149,26 @@ def _overrides(raw: dict) -> dict:
 import os as _os
 
 _FIXED_DELAY = _os.environ.get("XGODUCK_ACTION_DELAY")
+_DELAY_RANGE_RAW = _os.environ.get("XGODUCK_ACTION_DELAY_RANGE")
+_DELAY_RANGE_STAGES_RAW = _os.environ.get("XGODUCK_ACTION_DELAY_RANGE_STAGES")
+_DELAY_RANGE = None
+_DELAY_RANGE_STAGES = None
 if _FIXED_DELAY is not None:
     from ..action_delay import install_action_delay
     install_action_delay(int(_FIXED_DELAY), fixed=True)   # evaluation / pinned
+    if _DELAY_RANGE_RAW or _DELAY_RANGE_STAGES_RAW:
+        print("[action_delay] ignoring XGODUCK_ACTION_DELAY_RANGE/_STAGES: fixed "
+              f"XGODUCK_ACTION_DELAY={_FIXED_DELAY} wins")
+elif _DELAY_RANGE_STAGES_RAW not in (None, ""):
+    from ..action_delay import install_action_delay, parse_range_stages
+    _DELAY_RANGE_STAGES = parse_range_stages(_DELAY_RANGE_STAGES_RAW)
+    _DELAY_RANGE = (_DELAY_RANGE_STAGES[0][0], _DELAY_RANGE_STAGES[0][1])
+    install_action_delay(lag_range=_DELAY_RANGE)
+    print(f"[action_delay] range curriculum stages: {_DELAY_RANGE_STAGES_RAW}")
+elif _DELAY_RANGE_RAW not in (None, ""):
+    from ..action_delay import install_action_delay, parse_lag_range
+    _DELAY_RANGE = parse_lag_range(_DELAY_RANGE_RAW)
+    install_action_delay(lag_range=_DELAY_RANGE)
 elif _os.environ.get("XGODUCK_ACTION_DELAY_RAMP"):
     from ..action_delay import install_action_delay
     install_action_delay(0.0, fixed=False)               # curriculum ramps it
@@ -227,7 +252,7 @@ def make_microduck_single_leg_env_cfg(
         "command_name": "twist",
         "left_overrides": left,
         "right_overrides": right,
-        "joint_indices": single_leg_mdp._LEG_JOINTS,
+        "joint_indices": single_leg_mdp._POSE_JOINTS,
     }
     height = {
         "command_name": "twist",
@@ -241,6 +266,16 @@ def make_microduck_single_leg_env_cfg(
     )
     cfg.rewards["single_leg_pose_l1"] = RewardTermCfg(
         func=single_leg_mdp.single_leg_pose_l1, weight=1.0, params=pose,
+    )
+    cfg.rewards["single_leg_head_pose"] = RewardTermCfg(
+        func=single_leg_mdp.single_leg_head_pose, weight=2.0,
+        params={"command_name": "twist", "left_overrides": left,
+                "right_overrides": right, "std": 0.35},
+    )
+    cfg.rewards["single_leg_head_pose_l1"] = RewardTermCfg(
+        func=single_leg_mdp.single_leg_head_pose_l1, weight=2.0,
+        params={"command_name": "twist", "left_overrides": left,
+                "right_overrides": right},
     )
     cfg.rewards["single_leg_height"] = RewardTermCfg(
         func=single_leg_mdp.single_leg_height_gaussian, weight=1.0,
@@ -431,6 +466,13 @@ def make_microduck_single_leg_env_cfg(
     # 13.8 cm above the floor (free fall before the policy acts).
     cfg.events.pop("set_ground_state", None)
     cfg.events["reset_base"].params["pose_range"]["z"] = (-0.005, 0.005)
+    if _DELAY_RANGE is not None:
+        from .. import action_delay as _action_delay
+        cfg.events["reset_single_leg_action_delay"] = EventTermCfg(
+            func=_action_delay.reset_env_lags,
+            mode="reset",
+            params={},
+        )
     # 2026-12-22 (change 1): start 40% of episodes inside the one-leg keyframe stance.
     # Every episode used to start in the two-foot stand, so the policy had to discover
     # the shift, the lift and the balance at once - and it never found the narrow
@@ -451,6 +493,27 @@ def make_microduck_single_leg_env_cfg(
                 "asset_cfg": SceneEntityCfg("robot"),
                 "reference_path": reference_path},
         )
+    if _COM_OFFSET_M > 0.0:
+        print(f"[com_offset] reset+step hooks active, +-{_COM_OFFSET_M*1000:.1f} mm")
+        cfg.events["reset_single_leg_com_offset"] = EventTermCfg(
+            func=single_leg_mdp.sample_com_offset, mode="reset",
+            params={"max_offset_m": _COM_OFFSET_M})
+        cfg.events["single_leg_com_offset_torque"] = EventTermCfg(
+            func=single_leg_mdp.apply_com_offset_torque, mode="step",
+            params={"asset_cfg": SceneEntityCfg("robot", body_names=["trunk_base"]),
+                    "total_mass_kg": 0.8459})
+    if _HEAD_SAG_RAD[0] > 0.0 or _HEAD_SAG_RAD[1] > 0.0:
+        print(f"[head_sag] reset hook active, yaw 0..{math.degrees(_HEAD_SAG_RAD[0]):.0f} deg, "
+              f"roll 0..{math.degrees(_HEAD_SAG_RAD[1]):.0f} deg")
+        cfg.events["reset_single_leg_head_sag"] = EventTermCfg(
+            func=single_leg_mdp.sample_head_sag, mode="reset",
+            params={"max_yaw_rad": _HEAD_SAG_RAD[0], "max_roll_rad": _HEAD_SAG_RAD[1]})
+    if _MOTOR_GAIN_DR and "randomize_motor_gains" not in cfg.events:
+        print("[motor_gain_dr] randomize_motor_gains active, kp 0.85..1.15, kd 0.9..1.1")
+        cfg.events["randomize_motor_gains"] = EventTermCfg(
+            func=microduck_mdp.randomize_delayed_actuator_gains, mode="reset",
+            params={"asset_cfg": SceneEntityCfg("robot"), "operation": "scale",
+                    "kp_range": (0.85, 1.15), "kd_range": (0.9, 1.1)})
 
     # ── Curricula: keep DR/push, drop sit/stand-specific ones ────────────────
     for name in ("head_pose_range", "descent_speed_weight", "rise_speed_weight"):
@@ -465,9 +528,16 @@ def make_microduck_single_leg_env_cfg(
             params={"stages": [{"step": 0, "scale": 1.0},
                                {"step": _assist_fade_iters() * 24, "scale": 0.0}]},
         )
+    if _DELAY_RANGE_STAGES is not None:
+        _delay_stages = [
+            {"step": it * 24, "lo": lo, "hi": hi}
+            for lo, hi, it in _DELAY_RANGE_STAGES
+        ]
+    else:
+        _delay_stages = list(DELAY_STAGES)
     cfg.curriculum["single_leg_action_delay"] = CurriculumTermCfg(
         func=single_leg_mdp.set_action_delay,
-        params={"stages": list(DELAY_STAGES)},
+        params={"stages": _delay_stages},
     )
     cfg.curriculum["single_leg_clear_target"] = CurriculumTermCfg(
         func=single_leg_mdp.set_clear_target,

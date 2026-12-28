@@ -22,6 +22,16 @@ class MicroduckOnPolicyRunner(VelocityOnPolicyRunner):
         if isinstance(sym, dict) and "_env" in sym:
             alg["symmetry_cfg"] = {k: v for k, v in sym.items() if k != "_env"}
 
+    def load(self, path, load_cfg=None, strict=True, map_location=None):
+        if load_cfg is None:
+            from mjlab_microduck.resume_policy import resume_load_cfg
+            load_cfg = resume_load_cfg()
+            if load_cfg is not None:
+                print("[resume] weights-only: optimizer state not loaded "
+                      "(XGODUCK_RESUME_WEIGHTS_ONLY)")
+        return super().load(path, load_cfg=load_cfg, strict=strict,
+                            map_location=map_location)
+
 
 from .microduck_velocity_env_cfg import (
     make_microduck_velocity_env_cfg,
@@ -720,15 +730,30 @@ def _xgoduck_sitstand_cfg(**kwargs):
 
 
 def _single_leg_padded_spec():
-    """Stock sitstand spec: the original foot already IS the padded foot.
+    """Stock sitstand spec + the real duck's mouth servo mass in the head.
 
     The ankle mesh's sole is one planar face, sloped ~5 deg in the mesh frame;
     at the home standing pose it lies flat on the floor (0.4 deg, ~1775 mm^2
     of downward area), i.e. the mesh already includes the real TPU pad. The
     earlier "line contact" reading came from taking the lowest vertices in the
     MESH frame, which is the slope's edge, not the world contact face.
+
+    2026-12-27: the real xgoduck mouth servo (STS3215, 55 g) sits left of the
+    head centre (assets/servo-model.json id 34, CAD centre at root-frame
+    (48.5, 26.05, 96.05) mm in the zero pose -> p = (-0.026050268510850585,
+    0.002799779203757835, -0.02540021420866198) m in the jaw_soft frame).
+    Added as a point mass to the jaw_soft inertial (parallel-axis inertia
+    included) so the model CoM matches the real duck: default-pose dCoM
+    (+1.48, +1.69) mm; forward poses +7.86 / +7.17 mm margin.
     """
-    return get_sitstand_spec()
+    spec = get_sitstand_spec()
+    jaw = spec.body("jaw_soft")
+    jaw.mass = 0.2239793417125023
+    jaw.ipos = [-0.007492565718866692, 0.0034269820438017867, -0.023008928305936992]
+    jaw.fullinertia = [0.00023769950020795016, 0.00032135720221249494,
+                       0.00016070251538148159, -3.769605157603179e-08,
+                       -1.1141728603752486e-05, 2.2110183354893666e-05]
+    return spec
 
 
 def _xgoduck_single_leg_cfg(env_factory=None, **kwargs):

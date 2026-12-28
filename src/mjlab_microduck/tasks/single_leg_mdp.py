@@ -11,6 +11,8 @@ from dataclasses import dataclass as _dataclass
 import torch
 
 from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.utils.lab_api.math import quat_apply
 from mjlab.envs.mdp.actions import JointPositionAction, JointPositionActionCfg
 from mjlab.tasks.velocity.mdp.velocity_command import (
     UniformVelocityCommand,
@@ -24,6 +26,12 @@ from .mdp import (
 )
 
 _LEG_JOINTS = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
+# 2026-12-28: pose reward covers the head joints too (the real head_yaw stops at
+# about -92 deg; the free head drifted to -170 in S8). Conservative: all 14.
+_POSE_JOINTS = _LEG_JOINTS + [5, 6, 7, 8]
+# 2026-12-28: dedicated head pose term (the 1/14 share inside the pose reward
+# did not pull the free head back to the reference in S10).
+_HEAD_JOINTS = [5, 6, 7, 8]
 
 
 @_dataclass(kw_only=True)
@@ -45,6 +53,7 @@ class LowPassJointPositionAction(JointPositionAction):
     def __init__(self, cfg: LowPassJointPositionActionCfg,
                  env: ManagerBasedRlEnv):
         super().__init__(cfg=cfg, env=env)
+        self._env = env
         self._la = float(cfg.la)
         self._filtered = self._offset.clone()
 
@@ -56,6 +65,9 @@ class LowPassJointPositionAction(JointPositionAction):
     def apply_actions(self) -> None:
         encoder_bias = self._entity.data.encoder_bias[:, self._target_ids]
         target = self._filtered - encoder_bias
+        sag = getattr(self._env, "_head_sag_rad", None)
+        if sag is not None:
+            target = apply_head_sag(target, sag)
         self._entity.set_joint_position_target(target,
                                                joint_ids=self._target_ids)
 
@@ -263,7 +275,7 @@ def single_leg_pose_match(
     command_name: str,
     left_overrides: dict,
     right_overrides: dict,
-    joint_indices: list = _LEG_JOINTS,
+    joint_indices: list = _POSE_JOINTS,
     std: float = 0.5,
 ) -> torch.Tensor:
     asset = env.scene["robot"]
@@ -273,12 +285,44 @@ def single_leg_pose_match(
     return torch.exp(-((joint_pos - target) / std) ** 2).mean(dim=-1)
 
 
+def single_leg_head_pose(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    left_overrides: dict,
+    right_overrides: dict,
+    joint_indices: list = _HEAD_JOINTS,
+    std: float = 0.35,
+) -> torch.Tensor:
+    """Gaussian match of the 4 head joints to the reference (neck, head pitch, yaw, roll)."""
+    asset = env.scene["robot"]
+    _, target, _, _ = _targets(env, command_name, left_overrides, right_overrides)
+    joint_pos = _servo_joint_pos(env, asset)[:, joint_indices]
+    target = target[:, joint_indices]
+    return torch.exp(-((joint_pos - target) / std) ** 2).mean(dim=-1)
+
+
+def single_leg_head_pose_l1(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    left_overrides: dict,
+    right_overrides: dict,
+    joint_indices: list = _HEAD_JOINTS,
+) -> torch.Tensor:
+    """Head L1 penalty to the reference: constant gradient far from the target
+    (the gaussian head term is ~0 at the wrong-side limit, S11 right head)."""
+    asset = env.scene["robot"]
+    _, target, _, _ = _targets(env, command_name, left_overrides, right_overrides)
+    joint_pos = _servo_joint_pos(env, asset)[:, joint_indices]
+    target = target[:, joint_indices]
+    return -torch.abs(joint_pos - target).mean(dim=-1)
+
+
 def single_leg_pose_l1(
     env: ManagerBasedRlEnv,
     command_name: str,
     left_overrides: dict,
     right_overrides: dict,
-    joint_indices: list = _LEG_JOINTS,
+    joint_indices: list = _POSE_JOINTS,
 ) -> torch.Tensor:
     asset = env.scene["robot"]
     _, target, _, _ = _targets(env, command_name, left_overrides, right_overrides)
@@ -1029,30 +1073,44 @@ def reset_to_single_leg_stance(
     asset.write_root_state_to_sim(rs, env_ids=pick)
 
 
-def set_action_delay(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
-    """Ramp the modelled actuator delay (control frames) with this run's clock.
+def _apply_delay_stage(stage: dict) -> float:
+    """Apply one delay stage (fixed frames or lo/hi range); return effective value."""
+    try:
+        from mjlab_microduck import action_delay as _ad
+        if "lo" in stage and "hi" in stage:
+            _ad.set_delay_range(int(stage["lo"]), int(stage["hi"]))
+        else:
+            _ad.set_delay_steps(float(stage.get("steps", 0.0)))
+        return float(_ad.current_delay_steps())
+    except Exception:
+        if "lo" in stage and "hi" in stage:
+            return 0.5 * (int(stage["lo"]) + int(stage["hi"]))
+        return float(stage.get("steps", 0.0))
 
-    Measured on hardware: 4-5 frames (80-100 ms). Training from scratch at the full
-    delay never learned the hold, while the zero-delay task is demonstrably learnable
-    (model_500), so start at zero and ramp - the policy learns the task first, then
-    the anticipation.
+
+def set_action_delay(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
+    """Ramp the modelled actuator delay (frames or random range) on this run's clock.
+
+    Stages are `{"step", "steps"}` (fixed frames) or `{"step", "lo", "hi"}`
+    (per-episode random range). The clock is anchored at the first call after
+    the resumed step counter is restored (see set_clear_target); stages are env
+    steps from that anchor.
     """
     key = "_single_leg_delay_start"
-    start = getattr(env, key, None)
-    if start is None:
-        start = int(getattr(env, "common_step_counter", 0))
-        setattr(env, key, start)
-    step = int(getattr(env, "common_step_counter", 0)) - start
-    frames = 0.0
-    for stage in stages:
-        if step >= int(stage["step"]):
-            frames = float(stage["steps"])
-    try:
-        from mjlab_microduck.action_delay import set_delay_steps
-        set_delay_steps(frames)
-    except Exception:
-        pass
-    return {"action_delay_steps": frames}
+    counter = int(getattr(env, "common_step_counter", 0))
+    if not hasattr(env, key):
+        if counter == 0:
+            # Env construction computes curricula before the runner restores
+            # the resumed step counter; don't anchor the clock at 0.
+            stage = stages[0] if stages else {"steps": 0.0}
+            return {"action_delay_steps": _apply_delay_stage(stage)}
+        setattr(env, key, counter)
+    elapsed = counter - getattr(env, key)
+    stage = stages[0] if stages else {"steps": 0.0}
+    for cand in stages:
+        if elapsed >= int(cand["step"]):
+            stage = cand
+    return {"action_delay_steps": _apply_delay_stage(stage)}
 
 
 def set_assist_scale(env: ManagerBasedRlEnv, env_ids, stages: list) -> dict:
@@ -1313,3 +1371,97 @@ def action_jerk_penalty(env: ManagerBasedRlEnv) -> torch.Tensor:
         return torch.zeros(env.num_envs, device=env.device)
     a, a1, a2 = h[0], h[1], h[2]
     return (a - 2.0 * a1 + a2).pow(2).sum(dim=-1)
+
+
+def parse_com_offset_range(spec: str) -> float:
+    """Parse XGODUCK_COM_OFFSET_RANGE (mm, '0' disables) into metres (0..0.02)."""
+    try:
+        value = float(str(spec).strip()) / 1000.0
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"bad XGODUCK_COM_OFFSET_RANGE {spec!r}; expected 0..20 (mm)") from None
+    if not (0.0 <= value <= 0.02):
+        raise ValueError(
+            f"bad XGODUCK_COM_OFFSET_RANGE {spec!r}; expected 0..20 (mm)")
+    return value
+
+
+def sample_com_offset(env, env_ids, max_offset_m: float = 0.005) -> None:
+    """Reset event: sample a per-env horizontal CoM offset (x, y) in +-max_offset_m."""
+    buf = getattr(env, "_com_offset_xy", None)
+    if buf is None:
+        buf = torch.zeros(env.num_envs, 2, device=env.device)
+        env._com_offset_xy = buf
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    n = len(env_ids)
+    buf[env_ids] = (torch.rand(n, 2, device=env.device) * 2.0 - 1.0) * float(max_offset_m)
+
+
+def apply_com_offset_torque(env, env_ids=None, asset_cfg=None,
+                            total_mass_kg: float = 0.8459,
+                            gravity: float = 9.81) -> torch.Tensor:
+    """Step event: emulate a horizontal CoM offset delta (body frame) by the
+    equivalent torque about the body CoM: tau_world = (R delta) x (0, 0, -M g)."""
+    off = getattr(env, "_com_offset_xy", None)
+    zero = torch.zeros(env.num_envs, device=env.device)
+    if off is None:
+        return zero
+    asset = env.scene[asset_cfg.name]
+    quat = asset.data.root_link_quat_w
+    delta_b = torch.zeros((env.num_envs, 3), device=env.device, dtype=quat.dtype)
+    delta_b[:, 0] = off[:, 0]
+    delta_b[:, 1] = off[:, 1]
+    delta_w = quat_apply(quat, delta_b)
+    f_g = torch.zeros_like(delta_w)
+    f_g[:, 2] = -float(total_mass_kg) * float(gravity)
+    tau = torch.cross(delta_w, f_g, dim=-1)
+    bid = int(asset_cfg.body_ids[0])
+    asset.write_external_wrench_to_sim(
+        forces=torch.zeros((env.num_envs, 1, 3), device=env.device, dtype=tau.dtype),
+        torques=tau.unsqueeze(1), body_ids=[bid])
+    return zero
+
+
+def parse_head_sag_range(spec: str) -> tuple[float, float]:
+    """Parse XGODUCK_HEAD_SAG_DEG 'yaw,roll' (deg, '0' disables) into (rad, rad)."""
+    text = str(spec).strip()
+    if text == "0":
+        return (0.0, 0.0)
+    parts = text.split(",")
+    if len(parts) != 2:
+        raise ValueError(
+            f"bad XGODUCK_HEAD_SAG_DEG {spec!r}; expected 'yaw,roll' in 0..30 deg")
+    try:
+        yaw, roll = (float(part) for part in parts)
+    except ValueError:
+        raise ValueError(
+            f"bad XGODUCK_HEAD_SAG_DEG {spec!r}; expected 'yaw,roll' in 0..30 deg") from None
+    if not (0.0 <= yaw <= 30.0 and 0.0 <= roll <= 30.0):
+        raise ValueError(
+            f"bad XGODUCK_HEAD_SAG_DEG {spec!r}; expected 'yaw,roll' in 0..30 deg")
+    return (math.radians(yaw), math.radians(roll))
+
+
+def sample_head_sag(env, env_ids, max_yaw_rad: float = 0.0,
+                    max_roll_rad: float = 0.0) -> None:
+    """Reset event: per-env persistent head_yaw/head_roll sag toward zero (rad)."""
+    buf = getattr(env, "_head_sag_rad", None)
+    if buf is None:
+        buf = torch.zeros(env.num_envs, 2, device=env.device)
+        env._head_sag_rad = buf
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    n = len(env_ids)
+    buf[env_ids, 0] = torch.rand(n, device=env.device) * float(max_yaw_rad)
+    buf[env_ids, 1] = torch.rand(n, device=env.device) * float(max_roll_rad)
+
+
+def apply_head_sag(target: torch.Tensor, sag: torch.Tensor) -> torch.Tensor:
+    """Pull head_yaw (col 7) and head_roll (col 8) position targets toward zero
+    by the per-env sag (rad) - the real head servos do not reach their
+    commanded angle (head_roll -25 -> -6 deg, head_yaw -64 -> -47 deg)."""
+    out = target.clone()
+    out[:, 7] = target[:, 7] - torch.sign(target[:, 7]) * sag[:, 0]
+    out[:, 8] = target[:, 8] - torch.sign(target[:, 8]) * sag[:, 1]
+    return out
